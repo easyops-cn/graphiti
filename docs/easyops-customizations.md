@@ -8,10 +8,27 @@ FalkorDB considers stored Float `1.0` equal to Integer `1`. A numeric-only basel
 
 Preserve the type checks on all five baseline paths. `typeOf` was verified on the local modules 41607 and 41811; this function check does not remove the separate 41607 rollback/retry acceptance restriction. Real graph regression tests include valid integer controls and invalid missing, zero, negative, string, boolean and float storage values. Do not replace strict type checks with numeric coercion.
 
+## Indexed save queries for entities and relations (2026-12-04)
+
+### Background
+
+Both FalkorDB save queries matched candidates without a label or relationship type. `OPTIONAL MATCH (candidate {uuid: ...})` produced an `All Node Scan` over every node in the graph, and `OPTIONAL MATCH (s)-[c]->(t) WHERE c.uuid = ...` produced a Cartesian product of endpoints and relationships. On a product master graph with roughly 165,000 entities and 1,278 `RELATES_TO` edges, one entity save took about 25 ms and one relation save about 180 ms; a 750-item connector page therefore spent most of its wall time inside the graph writer. `PROFILE` confirmed the scans, not record conversion or the database read, dominated the cost.
+
+### Change
+
+`EntityNode.save` and the typed bulk entity save now match `(candidate:Entity {uuid: ...})`, so FalkorDB can use the `Entity.uuid` index. `EntityEdge.save` matches `(candidate_source)-[candidate:RELATES_TO]->(candidate_target)`, so FalkorDB can use the relation `uuid` index instead of scanning all endpoint/relationship pairs. Both statements keep every existing guard: duplicate-UUID rejection, tenant checks, the runtime `Entity` label verification, exact receipt validation, revision capture and no-op detection are unchanged and still run before any write.
+
+The label and type are safe to pin. Every node written by these paths carries the `Entity` label, and `EntityEdge.save` stores all relationships under the physical type `RELATES_TO` with the business type in the `name` property. On the same 165,000-entity graph, a single indexed execution measured about 0.13 ms for the entity statement and 0.17 ms for the relation statement.
+
+### Upgrade notes
+
+Keep the `:Entity` label and the `:RELATES_TO` type in both the single-item and typed bulk save queries when upgrading Graphiti. Removing them silently reintroduces full graph scans and makes bulk connector writes scale with total graph size. The existing cross-label UUID collision protection still comes from the runtime label check, so the anchored match must not replace that check. Regression tests in `tests/test_entity_revision.py`, `tests/test_bulk_entity_revision.py` and `tests/test_edge_revision.py` assert the anchored forms; update them only together with a deliberate query change.
+
 ## Modification overview
 
 | Area | Change | Scope |
 |---|---|---|
+| Indexed save queries | Anchor entity and relation candidate matches to `:Entity` / `:RELATES_TO` so FalkorDB uses the uuid index | FalkorDB opted-in single and typed bulk entity/relation saves only |
 | Atomic revision storage types | Reject numerically equal non-integer storage baselines in the atomic query | Edited objects, read snapshots and relation dependencies only |
 | EntityNode.save / FalkorDB query | Optional atomic entity `_revision` maintenance | Bulk entity create/update only |
 | EntityEdge.save / temporal replacement | Optional relation `_revision` maintenance and one-query replacement | Bulk relation create/update only |
