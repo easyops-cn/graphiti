@@ -59,13 +59,13 @@ def test_revision_bulk_builder_emits_one_guarded_query_per_multilabel_node():
     assert '_revision' not in params['node']
 
 
-def test_revision_bulk_builder_counts_untyped_uuid_and_validates_entity_label():
+def test_revision_bulk_builder_prefilters_by_entity_label_to_use_uuid_index():
     query, _ = get_entity_node_save_bulk_query(
         GraphProvider.FALKORDB, [node_data()], maintain_revision=True,
     )[0]
 
-    assert 'OPTIONAL MATCH (candidate {uuid: $node.uuid})' in query
-    assert 'OPTIONAL MATCH (candidate:Entity' not in query
+    assert 'OPTIONAL MATCH (candidate:Entity {uuid: $node.uuid})' in query
+    assert 'OPTIONAL MATCH (candidate {uuid' not in query
     assert "'Entity' IN labels(existing)" in query
     assert query.index("'Entity' IN labels(existing)") < query.index('MERGE (n:Entity')
 

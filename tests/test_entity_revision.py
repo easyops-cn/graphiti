@@ -13,7 +13,7 @@ from graphiti_core.nodes import EntityNode
 def test_revision_query_reads_live_value_before_replacing_properties():
     query = get_entity_node_save_query(GraphProvider.FALKORDB, 'Service:Entity', maintain_revision=True)
 
-    assert 'OPTIONAL MATCH (candidate {uuid: $entity_data.uuid})' in query
+    assert 'OPTIONAL MATCH (candidate:Entity {uuid: $entity_data.uuid})' in query
     assert 'collect(candidate) AS matches' in query
     assert 'size(matches) AS match_count' in query
     assert 'existing._revision AS current_revision' in query
@@ -30,11 +30,11 @@ def test_revision_query_reads_live_value_before_replacing_properties():
     assert 'toString(current_revision) = toString(toInteger(current_revision))' in query
 
 
-def test_revision_query_counts_untyped_uuid_and_validates_entity_label():
+def test_revision_query_prefilters_by_entity_label_to_use_uuid_index():
     query = get_entity_node_save_query(GraphProvider.FALKORDB, 'Alert:Entity', maintain_revision=True)
 
-    assert 'OPTIONAL MATCH (candidate {uuid: $entity_data.uuid})' in query
-    assert 'OPTIONAL MATCH (candidate:Entity' not in query
+    assert 'OPTIONAL MATCH (candidate:Entity {uuid: $entity_data.uuid})' in query
+    assert 'OPTIONAL MATCH (candidate {uuid' not in query
     assert "'Entity' IN labels(existing)" in query
     assert query.index("'Entity' IN labels(existing)") < query.index('MERGE (n:Entity')
 

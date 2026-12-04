@@ -172,7 +172,7 @@ def get_entity_node_save_query(
         if provider != GraphProvider.FALKORDB:
             raise NotImplementedError('Entity revision maintenance requires FalkorDB')
         return f"""
-            OPTIONAL MATCH (candidate {{uuid: $entity_data.uuid}})
+            OPTIONAL MATCH (candidate:Entity {{uuid: $entity_data.uuid}})
             WITH collect(candidate) AS matches
             WITH matches, size(matches) AS match_count
             WITH match_count, CASE WHEN match_count = 1 THEN matches[0] ELSE NULL END AS existing
@@ -321,7 +321,7 @@ def get_entity_node_save_bulk_query(
                 ]
             )
             queries.append((f"""
-                OPTIONAL MATCH (candidate {{uuid: $node.uuid}})
+                OPTIONAL MATCH (candidate:Entity {{uuid: $node.uuid}})
                 WITH collect(candidate) AS matches
                 WITH matches, size(matches) AS match_count
                 WITH match_count,

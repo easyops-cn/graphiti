@@ -69,7 +69,7 @@ def get_entity_edge_save_query(
         if provider != GraphProvider.FALKORDB:
             raise NotImplementedError('Edge revision maintenance requires FalkorDB')
         return """
-            OPTIONAL MATCH (candidate_source)-[candidate]->(candidate_target)
+            OPTIONAL MATCH (candidate_source)-[candidate:RELATES_TO]->(candidate_target)
             WHERE candidate.uuid = $edge_data.uuid
             WITH collect(candidate) AS matches, collect(candidate_source) AS source_nodes,
                  collect(candidate_target) AS target_nodes

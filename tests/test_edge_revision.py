@@ -29,6 +29,7 @@ def make_driver(records):
 def test_opt_in_save_query_gates_all_uuid_and_endpoint_matches_before_write():
     query = get_entity_edge_save_query(GraphProvider.FALKORDB, maintain_revision=True)
 
+    assert 'OPTIONAL MATCH (candidate_source)-[candidate:RELATES_TO]->(candidate_target)' in query
     assert 'collect(candidate) AS matches' in query
     assert 'size(matches) AS match_count' in query
     assert 'match_count = 0 OR' in query
