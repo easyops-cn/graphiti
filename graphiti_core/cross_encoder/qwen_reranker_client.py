@@ -17,6 +17,7 @@ limitations under the License.
 import asyncio
 import logging
 import math
+from time import monotonic
 from dataclasses import dataclass
 
 import httpx
@@ -43,6 +44,30 @@ class QwenRerankerConfig:
     batch_size: int = 100
 
 
+class CircuitBreaker:
+    """Stop calling a degraded reranker after repeated failures."""
+
+    def __init__(self, failure_threshold: int = 3, reset_timeout_s: float = 600):
+        self.failure_threshold = failure_threshold
+        self.reset_timeout_s = reset_timeout_s
+        self.failures = 0
+        self.opened_at: float | None = None
+
+    def allow_request(self) -> bool:
+        if self.opened_at is None:
+            return True
+        return monotonic() - self.opened_at >= self.reset_timeout_s
+
+    def record_success(self) -> None:
+        self.failures = 0
+        self.opened_at = None
+
+    def record_failure(self) -> None:
+        self.failures += 1
+        if self.failures >= self.failure_threshold:
+            self.opened_at = monotonic()
+
+
 class QwenRerankerClient(CrossEncoderClient):
     """
     Qwen3 Reranker 客户端
@@ -65,6 +90,8 @@ class QwenRerankerClient(CrossEncoderClient):
             headers['Authorization'] = f'Bearer {self.config.api_key}'
         self._client = httpx.AsyncClient(timeout=self.config.timeout, headers=headers)
         self._semaphore = asyncio.Semaphore(self.config.max_concurrent)
+        self._breaker = CircuitBreaker()
+        self.last_rank_degraded = False
 
     async def _score_single(self, query: str, document: str) -> float:
         """计算单个文档的相关性分数"""
@@ -140,6 +167,7 @@ class QwenRerankerClient(CrossEncoderClient):
 
             except Exception as e:
                 logger.error(f'Reranker scoring failed: {e}')
+                self._breaker.record_failure()
                 return 0.5  # 出错时返回中间值
 
     async def rank(self, query: str, passages: list[str]) -> list[tuple[str, float]]:
@@ -156,12 +184,19 @@ class QwenRerankerClient(CrossEncoderClient):
         if not passages:
             return []
 
+        self.last_rank_degraded = False
+        if not self._breaker.allow_request():
+            self.last_rank_degraded = True
+            return [(passage, 0.5) for passage in passages]
+
         if self.config.api_style == 'rerank':
             scores = await self._rank_via_rerank_endpoint(query, passages)
         else:
             # 并发计算所有文档的分数
             tasks = [self._score_single(query, passage) for passage in passages]
             scores = await asyncio.gather(*tasks)
+            if not self._breaker.allow_request():
+                self.last_rank_degraded = True
 
         # 组合结果并排序
         results = list(zip(passages, scores, strict=True))
@@ -202,7 +237,10 @@ class QwenRerankerClient(CrossEncoderClient):
                     scores.extend(batch_scores)
                 except Exception as e:
                     logger.error(f'Reranker scoring failed: {e}')
+                    self._breaker.record_failure()
                     scores.extend([0.5] * len(batch))
+                else:
+                    self._breaker.record_success()
 
         return scores
 

@@ -1,5 +1,23 @@
 # EasyOps Graphiti customizations
 
+## Qwen reranker circuit breaker (2026-12-07)
+
+### Background
+
+The reranker is an optional retrieval quality improvement. A slow or unavailable reranker endpoint previously continued receiving requests for every search, adding timeout latency and producing repeated errors even though retrieval could still return results with neutral relevance scores.
+
+### Change
+
+`QwenRerankerClient` now owns a process-local `CircuitBreaker`. Three consecutive scoring failures open the breaker for the configured reset timeout, during which `rank` returns neutral `0.5` scores without network calls and marks `last_rank_degraded=True`. A timeout permits a probe request; success resets the failure count and closes the breaker. Both chat-style single-document calls and rerank-style batch calls feed the breaker.
+
+### Configuration
+
+No new environment variable is required. Failure threshold and timeout are constructor options with defaults of three failures and 600 seconds. Deployments that construct the client directly may override them.
+
+### Upgrade notes
+
+Treat the breaker as process-local, not shared across workers or persisted across restarts. Neutral-score fallback preserves retrieval results but disables rerank ordering benefits until the endpoint recovers.
+
 ## Strict atomic revision storage types (2026-10-20)
 
 FalkorDB considers stored Float `1.0` equal to Integer `1`. A numeric-only baseline comparison therefore admitted corrupted storage revisions even though the Action snapshot reader requires a positive integer. The atomic query now checks `typeOf(..._revision) = "Integer"` before comparing every edited entity/relationship, snapshot-only object and relation dependency baseline. All checks remain before the first write; rejected requests retain the entire graph, native IDs and receipts. There is no new configuration and no automatic legacy migration or change to legacy save paths.
@@ -28,6 +46,7 @@ Keep the `:Entity` label and the `:RELATES_TO` type in both the single-item and 
 
 | Area | Change | Scope |
 |---|---|---|
+| Qwen reranker circuit breaker | Stop calling a degraded reranker and expose degraded ranking state | `QwenRerankerClient` only |
 | Indexed save queries | Anchor entity and relation candidate matches to `:Entity` / `:RELATES_TO` so FalkorDB uses the uuid index | FalkorDB opted-in single and typed bulk entity/relation saves only |
 | Atomic revision storage types | Reject numerically equal non-integer storage baselines in the atomic query | Edited objects, read snapshots and relation dependencies only |
 | EntityNode.save / FalkorDB query | Optional atomic entity `_revision` maintenance | Bulk entity create/update only |
