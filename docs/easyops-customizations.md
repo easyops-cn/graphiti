@@ -1,5 +1,23 @@
 # EasyOps Graphiti customizations
 
+## Falkor vector parameter encoding (2026-12-07)
+
+### Background
+
+FalkorDB's Python client serializes parameter values recursively. A 5,000-row bulk write carries two 1,024-dimensional entity vectors and one 1,024-dimensional relation fact vector per row; recursive serialization therefore processed over 10 million Python values for one page and became a measurable CPU bottleneck before the database executed the query.
+
+### Change
+
+Falkor-specific bulk entity and relation writers wrap numeric vectors in `FalkorVectorf32`. Its compact `__str__` emits a valid Falkor parameter list in one pass. Query semantics are unchanged: the same numeric list reaches FalkorDB, and `vecf32(...)` still converts it before storage.
+
+### Configuration
+
+No configuration is required. The wrapper is used only where the writer already knows the backend is FalkorDB and the property is a trusted numeric embedding vector.
+
+### Upgrade notes
+
+Only pass trusted numeric vectors to `FalkorVectorf32`; it intentionally bypasses generic value escaping because numeric formatting cannot introduce Cypher syntax. Do not use it for user-controlled strings or nested objects.
+
 ## Qwen reranker circuit breaker (2026-12-07)
 
 ### Background
@@ -46,6 +64,7 @@ Keep the `:Entity` label and the `:RELATES_TO` type in both the single-item and 
 
 | Area | Change | Scope |
 |---|---|---|
+| Falkor vector parameter encoding | Encode 1024-dimensional vectors with one compact string instead of recursive per-float serialization | FalkorDB fast entity saves and connector relation writes |
 | Qwen reranker circuit breaker | Stop calling a degraded reranker and expose degraded ranking state | `QwenRerankerClient` only |
 | Indexed save queries | Anchor entity and relation candidate matches to `:Entity` / `:RELATES_TO` so FalkorDB uses the uuid index | FalkorDB opted-in single and typed bulk entity/relation saves only |
 | Atomic revision storage types | Reject numerically equal non-integer storage baselines in the atomic query | Edited objects, read snapshots and relation dependencies only |

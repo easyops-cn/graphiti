@@ -46,6 +46,19 @@ from graphiti_core.utils.datetime_utils import convert_datetimes_to_strings
 
 logger = logging.getLogger(__name__)
 
+
+class FalkorVectorf32:
+    """Encode a float vector once instead of recursing over every component."""
+
+    __slots__ = ('values',)
+
+    def __init__(self, values):
+        self.values = values
+
+    def __str__(self):
+        return '[' + ','.join(format(float(value), '.17g') for value in self.values) + ']'
+
+
 STOPWORDS = [
     'a',
     'is',
