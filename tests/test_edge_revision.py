@@ -6,7 +6,10 @@ import pytest
 
 from graphiti_core.driver.driver import GraphProvider
 from graphiti_core.edges import EntityEdge
-from graphiti_core.models.edges.edge_db_queries import get_entity_edge_save_query
+from graphiti_core.models.edges.edge_db_queries import (
+    get_entity_edge_save_query,
+    get_entity_edge_temporal_replace_from_snapshot_query,
+)
 
 
 def make_edge(**overrides):
@@ -57,8 +60,8 @@ def test_opt_in_save_updates_matched_relation_without_unconditional_typed_merge(
 def test_opt_in_save_guards_global_endpoint_identity_before_writing():
     query = get_entity_edge_save_query(GraphProvider.FALKORDB, maintain_revision=True)
 
-    assert 'OPTIONAL MATCH (source_candidate {uuid: $edge_data.source_uuid})' in query
-    assert 'OPTIONAL MATCH (target_candidate {uuid: $edge_data.target_uuid})' in query
+    assert 'OPTIONAL MATCH (source_candidate:Entity {uuid: $edge_data.source_uuid})' in query
+    assert 'OPTIONAL MATCH (target_candidate:Entity {uuid: $edge_data.target_uuid})' in query
     assert "'Entity' IN labels(sources[0])" in query
     assert "'Entity' IN labels(targets[0])" in query
     assert 'existing_source = source AND existing_target = target' in query
@@ -161,7 +164,7 @@ async def test_temporal_replace_uses_one_query_and_exact_pair_receipt():
     driver.execute_query.assert_awaited_once()
     assert result[0] == [{'old_uuid': 'edge-1', 'new_uuid': 'edge-2'}]
     query = driver.execute_query.call_args.args[0]
-    assert 'OPTIONAL MATCH ()-[old_candidate]->()' in query
+    assert 'OPTIONAL MATCH ()-[old_candidate:RELATES_TO]->()' in query
     assert 'size(old_matches) = 1' in query
     assert 'MATCH (old_source:Entity)-[old]->(old_target:Entity)' in query
     assert 'old.name = $old_data.name' in query
@@ -181,6 +184,39 @@ async def test_temporal_replace_bad_receipt_fails():
 
     with pytest.raises(ValueError):
         await old_edge.replace_temporally(driver, make_edge(uuid='edge-2'))
+
+
+@pytest.mark.asyncio
+async def test_temporal_replace_from_snapshot_never_reads_old_edge():
+    driver = make_driver([{'old_uuid': 'edge-1', 'new_uuid': 'edge-2'}])
+    old_edge = make_edge(
+        invalid_at=datetime.now(timezone.utc),
+        expired_at=datetime.now(timezone.utc),
+    )
+    replacement = make_edge(uuid='edge-2')
+
+    result = await old_edge.replace_temporally_from_snapshot(driver, replacement)
+
+    driver.execute_query.assert_awaited_once()
+    assert result[0] == [{'old_uuid': 'edge-1', 'new_uuid': 'edge-2'}]
+    query = driver.execute_query.call_args.args[0]
+    # 直接以带类型的旧边为起点，不再先做 OPTIONAL MATCH 全量候选收集
+    assert 'MATCH (old_source:Entity)-[old:RELATES_TO]->(old_target:Entity)' in query
+    assert 'OPTIONAL MATCH ()-[old_candidate' not in query
+    assert 'old.uuid = $old_data.uuid' in query
+    assert 'size(new_matches) = 0' in query
+    assert 'CREATE (old_source)-[new:RELATES_TO]->(old_target)' in query
+    assert 'new._revision = 1' in query
+
+
+def test_temporal_replace_from_snapshot_has_no_untyped_full_scan():
+    query = get_entity_edge_temporal_replace_from_snapshot_query(
+        GraphProvider.FALKORDB
+    )
+
+    assert 'MATCH (old:RELATES_TO)' not in query
+    assert 'OPTIONAL MATCH ()-[old_candidate]->()' not in query
+    assert 'old_source' in query and 'old_target' in query
 
 
 @pytest.mark.asyncio

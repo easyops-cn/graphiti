@@ -34,9 +34,12 @@ from graphiti_core.models.edges.edge_db_queries import (
     EPISODIC_EDGE_RETURN,
     EPISODIC_EDGE_SAVE,
     get_community_edge_save_query,
+    get_entity_edge_current_attributes_by_uuid_query,
     get_entity_edge_return_query,
     get_entity_edge_save_query,
+    get_entity_edge_temporal_replace_from_snapshot_query,
     get_entity_edge_temporal_replace_query,
+    get_episodic_edge_save_bulk_query,
 )
 from graphiti_core.nodes import Node
 
@@ -146,6 +149,32 @@ class EpisodicEdge(Edge):
         logger.debug(f'Saved edge to Graph: {self.uuid}')
 
         return result
+
+    @classmethod
+    async def save_bulk(cls, driver: GraphDriver, edges: list['EpisodicEdge']) -> list[str]:
+        """一次写入多条 MENTIONS 边。
+
+        Bulk upsert 每页会有数百个变更实体，逐条 save 会产生同样数量的
+        独立查询；实测 qwen 客户图上一页 750 条实体的变更 Episode 需要
+        约 30 秒。这里合并成一条 UNWIND 查询。
+        """
+        if not edges:
+            return []
+        rows = [
+            {
+                'uuid': edge.uuid,
+                'source_node_uuid': edge.source_node_uuid,
+                'target_node_uuid': edge.target_node_uuid,
+                'group_id': edge.group_id,
+                'created_at': edge.created_at,
+            }
+            for edge in edges
+        ]
+        records, _, _ = await driver.execute_query(
+            get_episodic_edge_save_bulk_query(driver.provider),
+            episodic_edges=rows,
+        )
+        return [record['uuid'] for record in records]
 
     @classmethod
     async def get_by_uuid(cls, driver: GraphDriver, uuid: str):
@@ -423,25 +452,109 @@ class EntityEdge(Edge):
         self._verify_revision_receipt(result, old_uuid=self.uuid, new_uuid=replacement.uuid)
         return result
 
+    async def replace_temporally_from_snapshot(
+        self, driver: GraphDriver, replacement: 'EntityEdge'
+    ):
+        """与 replace_temporally 语义相同，但不再重新读取旧边。
+
+        调用方必须先用批量查询确认旧边属性与当前有效状态；本方法只做
+        带安全门的单条写查询。Bulk 关系更新每页有数百条，逐条 get_by_uuid
+        在高并发写入时会偶发查询超时。
+        """
+        if (
+            driver.provider != GraphProvider.FALKORDB
+            or driver.graph_operations_interface is not None
+        ):
+            raise NotImplementedError('Temporal edge replacement requires FalkorDB')
+        self._revision_edge_data()
+        edge_data = replacement._revision_edge_data()
+        if (
+            self.uuid == replacement.uuid
+            or self.group_id != replacement.group_id
+            or self.name != replacement.name
+            or self.source_node_uuid != replacement.source_node_uuid
+            or self.target_node_uuid != replacement.target_node_uuid
+            or self.invalid_at is None
+            or self.expired_at is None
+            or replacement.invalid_at is not None
+            or replacement.expired_at is not None
+        ):
+            raise ValueError('Temporal edge replacement identity or timestamps conflict')
+        result = await driver.execute_query(
+            get_entity_edge_temporal_replace_from_snapshot_query(driver.provider),
+            old_data={
+                'uuid': self.uuid,
+                'group_id': self.group_id,
+                'name': self.name,
+                'source_uuid': self.source_node_uuid,
+                'target_uuid': self.target_node_uuid,
+                'invalid_at': self.invalid_at,
+                'expired_at': self.expired_at,
+            },
+            edge_data=edge_data,
+        )
+        self._verify_revision_receipt(
+            result, old_uuid=self.uuid, new_uuid=replacement.uuid
+        )
+        return result
+
     @classmethod
     async def get_by_uuid(cls, driver: GraphDriver, uuid: str):
         # EasyOps fix: Search for any edge type between Entity nodes, not just RELATES_TO
         # This supports custom edge types defined in Schema (e.g., LIKES, WORKS_AT)
+        # 关系必须作为查询起点，且必须写明类型：以 (n:Entity) 开头时
+        # FalkorDB 先扫节点；不写类型的 MATCH ()-[e]->() 同样走不了索引。
+        # 指定 :RELATES_TO 后才有 uuid 索引可用（实测 0.4ms），
+        # 端点标签仍在 WHERE 中校验。
         match_query = """
             MATCH (n:Entity)-[e]->(m:Entity)
             WHERE e.uuid = $uuid
         """
+        if driver.provider == GraphProvider.FALKORDB:
+            # 必须写明关系类型：FalkorDB 只会为具体类型建 uuid 索引，
+            # MATCH ()-[e]->() 在 36 万条边上会全表扫描并超时（实测）。
+            # Logos 的业务关系统一存为 RELATES_TO，业务类型在 e.name 上。
+            match_query = """
+                MATCH ()-[e:RELATES_TO]->()
+                WHERE e.uuid = $uuid
+            """
         if driver.provider == GraphProvider.KUZU:
             match_query = """
                 MATCH (n:Entity)-[:RELATES_TO]->(e:RelatesToNode_ {uuid: $uuid})-[:RELATES_TO]->(m:Entity)
             """
 
+        if driver.provider == GraphProvider.FALKORDB:
+            # 使用 startNode/endNode 取端点，避免再次以 (n:Entity) 起步扫节点。
+            return_query = """
+                e.uuid AS uuid,
+                startNode(e).uuid AS source_node_uuid,
+                endNode(e).uuid AS target_node_uuid,
+                e.group_id AS group_id,
+                e.created_at AS created_at,
+                e.name AS name,
+                e.fact AS fact,
+                e.episodes AS episodes,
+                e.expired_at AS expired_at,
+                e.valid_at AS valid_at,
+                e.invalid_at AS invalid_at,
+                properties(e) AS attributes
+            """
+            # 端点必须都是 Entity，等价于原来 (n:Entity)-[e]->(m:Entity) 的约束
+            filter_query = (
+                'AND startNode(e):Entity AND endNode(e):Entity '
+            )
+        else:
+            return_query = get_entity_edge_return_query(driver.provider)
+            filter_query = ''
+
         records, _, _ = await driver.execute_query(
             match_query
+            + filter_query
             + """
             RETURN
             """
-            + get_entity_edge_return_query(driver.provider),
+            + return_query
+            + (' LIMIT 1' if driver.provider == GraphProvider.FALKORDB else ''),
             uuid=uuid,
             routing_='r',
         )
@@ -451,6 +564,23 @@ class EntityEdge(Edge):
         if len(edges) == 0:
             raise EdgeNotFoundError(uuid)
         return edges[0]
+
+    @classmethod
+    async def get_current_attributes_by_uuid(
+        cls, driver: GraphDriver, uuid: str
+    ) -> dict[str, Any] | None:
+        """读取当前关系的属性快照，用于属性比对（不加载 fact_embedding）。"""
+        records, _, _ = await driver.execute_query(
+            get_entity_edge_current_attributes_by_uuid_query(driver.provider),
+            uuid=uuid,
+            routing_='r',
+        )
+        if not records:
+            return None
+        record = records[0]
+        attributes = dict(record.get('attributes') or {})
+        attributes.pop('fact_embedding', None)
+        return attributes
 
     @classmethod
     async def get_between_nodes(

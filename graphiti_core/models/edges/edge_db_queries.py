@@ -88,13 +88,13 @@ def get_entity_edge_save_query(
                    (prior_revision IS NULL OR
                     (prior_revision >= 1 AND
                      toString(prior_revision) = toString(toInteger(prior_revision)))))
-            OPTIONAL MATCH (source_candidate {uuid: $edge_data.source_uuid})
+            OPTIONAL MATCH (source_candidate:Entity {uuid: $edge_data.source_uuid})
             WITH match_count, existing, prior_revision, existing_source, existing_target,
                  collect(source_candidate) AS sources
             WHERE size(sources) = 1 AND 'Entity' IN labels(sources[0])
             WITH match_count, existing, prior_revision, existing_source, existing_target,
                  sources[0] AS source
-            OPTIONAL MATCH (target_candidate {uuid: $edge_data.target_uuid})
+            OPTIONAL MATCH (target_candidate:Entity {uuid: $edge_data.target_uuid})
             WITH match_count, existing, prior_revision, existing_source, existing_target,
                  source, collect(target_candidate) AS targets
             WHERE size(targets) = 1 AND 'Entity' IN labels(targets[0]) AND
@@ -127,7 +127,7 @@ def get_entity_edge_save_query(
                     existing.fact_embedding = vecf32($edge_data.fact_embedding),
                     existing._revision = coalesce(prior_revision, 1) + 1)
             WITH source, target, changed
-            OPTIONAL MATCH (source)-[saved]->(target)
+            OPTIONAL MATCH (source)-[saved:RELATES_TO]->(target)
             WHERE saved.uuid = $edge_data.uuid AND type(saved) = 'RELATES_TO'
             WITH changed, collect(saved) AS saved_matches
             WHERE size(saved_matches) = 1
@@ -194,11 +194,27 @@ def get_entity_edge_save_query(
             )
 
 
+def get_entity_edge_current_attributes_by_uuid_query(provider: GraphProvider) -> str:
+    """按 uuid 读取当前有效关系的业务属性（不含 fact_embedding）。
+
+    只用于在线更新前的属性比对。关系必须带类型 :RELATES_TO 才能命中
+    FalkorDB 的 uuid 索引；不带类型的 ()-[e]->() 会全表扫描并超时。
+    """
+    if provider != GraphProvider.FALKORDB:
+        raise NotImplementedError('Edge attribute lookup requires FalkorDB')
+    return """
+        MATCH ()-[e:RELATES_TO]->()
+        WHERE e.uuid = $uuid
+        RETURN properties(e) AS attributes, e._revision AS revision
+        LIMIT 1
+    """
+
+
 def get_entity_edge_temporal_replace_query(provider: GraphProvider) -> str:
     if provider != GraphProvider.FALKORDB:
         raise NotImplementedError('Temporal edge replacement requires FalkorDB')
     return """
-        OPTIONAL MATCH ()-[old_candidate]->()
+        OPTIONAL MATCH ()-[old_candidate:RELATES_TO]->()
         WHERE old_candidate.uuid = $old_data.uuid
         WITH collect(old_candidate) AS old_matches
         WHERE size(old_matches) = 1
@@ -214,7 +230,7 @@ def get_entity_edge_temporal_replace_query(provider: GraphProvider) -> str:
               (prior_revision IS NULL OR
                (prior_revision >= 1 AND
                 toString(prior_revision) = toString(toInteger(prior_revision))))
-        OPTIONAL MATCH ()-[new_candidate]->()
+        OPTIONAL MATCH ()-[new_candidate:RELATES_TO]->()
         WHERE new_candidate.uuid = $edge_data.uuid
         WITH old, prior_revision, collect(new_candidate) AS new_matches
         WHERE size(new_matches) = 0
@@ -231,6 +247,46 @@ def get_entity_edge_temporal_replace_query(provider: GraphProvider) -> str:
             old.expired_at = $old_data.expired_at,
             old._revision = coalesce(prior_revision, 1) + 1
         CREATE (source)-[new:RELATES_TO]->(target)
+        SET new = $edge_data
+        SET new.fact_embedding = vecf32($edge_data.fact_embedding)
+        SET new._revision = 1
+        RETURN old.uuid AS old_uuid, new.uuid AS new_uuid
+    """
+
+
+def get_entity_edge_temporal_replace_from_snapshot_query(
+    provider: GraphProvider,
+) -> str:
+    """用批量预读的属性快照做时态替换，避免逐条加载整边对象。
+
+    与 get_entity_edge_temporal_replace_query 的安全门一致：旧边必须唯一、
+    同租户、同逻辑类型、同端点、当前有效且修订号合法；新 UUID 必须不存在。
+    调用方已用批量查询确认旧边属性，因此这里只写不读。
+    """
+    if provider != GraphProvider.FALKORDB:
+        raise NotImplementedError('Temporal edge replacement requires FalkorDB')
+    return """
+        MATCH (old_source:Entity)-[old:RELATES_TO]->(old_target:Entity)
+        WHERE old.uuid = $old_data.uuid AND
+              old.group_id = $old_data.group_id AND old.name = $old_data.name AND
+              type(old) = 'RELATES_TO' AND
+              old.invalid_at IS NULL AND
+              old.expired_at IS NULL AND
+              old_source.uuid = $old_data.source_uuid AND
+              old_target.uuid = $old_data.target_uuid AND
+              (old._revision IS NULL OR
+               (old._revision >= 1 AND
+                toString(old._revision) = toString(toInteger(old._revision))))
+        WITH old, old_source, old_target, old._revision AS prior_revision
+        OPTIONAL MATCH ()-[new_candidate:RELATES_TO]->()
+        WHERE new_candidate.uuid = $edge_data.uuid
+        WITH old, old_source, old_target, prior_revision,
+             collect(new_candidate) AS new_matches
+        WHERE size(new_matches) = 0
+        SET old.invalid_at = $old_data.invalid_at,
+            old.expired_at = $old_data.expired_at,
+            old._revision = coalesce(prior_revision, 1) + 1
+        CREATE (old_source)-[new:RELATES_TO]->(old_target)
         SET new = $edge_data
         SET new.fact_embedding = vecf32($edge_data.fact_embedding)
         SET new._revision = 1
@@ -383,7 +439,7 @@ def get_entity_edge_save_bulk_query_by_type(
                     existing.fact_embedding = vecf32($edge.fact_embedding),
                     existing._revision = next_revision)
             WITH source, target, changed, prior_uuid
-            OPTIONAL MATCH (source)-[saved]->(target)
+            OPTIONAL MATCH (source)-[saved:RELATES_TO]->(target)
             WHERE type(saved) = $edge.name AND saved.uuid = $edge.uuid
             WITH changed, prior_uuid, collect(saved) AS saved_matches
             WHERE size(saved_matches) = 1
