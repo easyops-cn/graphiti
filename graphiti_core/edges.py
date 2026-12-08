@@ -394,6 +394,12 @@ class EntityEdge(Edge):
             raise NotImplementedError('Edge revision maintenance requires the FalkorDB save query')
         edge_data = self._revision_edge_data() if maintain_revision else self._edge_data()
 
+        # EasyOps: 向量外置模式（driver.external_vector_mode）下不把 fact_embedding
+        # 写入图属性，向量由上层写外置向量库。
+        include_vectors = not getattr(driver, 'external_vector_mode', False)
+        if not include_vectors:
+            edge_data.pop('fact_embedding', None)
+
         if driver.provider == GraphProvider.KUZU:
             edge_data['attributes'] = json.dumps(self.attributes)
             result = await driver.execute_query(
@@ -404,7 +410,11 @@ class EntityEdge(Edge):
             if not maintain_revision:
                 edge_data.update(self.attributes or {})
             result = await driver.execute_query(
-                get_entity_edge_save_query(driver.provider, maintain_revision=maintain_revision),
+                get_entity_edge_save_query(
+                    driver.provider,
+                    maintain_revision=maintain_revision,
+                    include_vectors=include_vectors,
+                ),
                 edge_data=edge_data,
             )
 

@@ -62,13 +62,7 @@ EPISODIC_EDGE_RETURN = """
 """
 
 
-def get_entity_edge_save_query(
-    provider: GraphProvider, has_aoss: bool = False, *, maintain_revision: bool = False
-) -> str:
-    if maintain_revision:
-        if provider != GraphProvider.FALKORDB:
-            raise NotImplementedError('Edge revision maintenance requires FalkorDB')
-        return """
+_EDGE_REVISION_SAVE_TEMPLATE = ("""
             OPTIONAL MATCH (candidate_source)-[candidate:RELATES_TO]->(candidate_target)
             WHERE candidate.uuid = $edge_data.uuid
             WITH collect(candidate) AS matches, collect(candidate_source) AS source_nodes,
@@ -111,20 +105,14 @@ def get_entity_edge_save_query(
                                existing[key] = $edge_data[key]) AND
                      all(key IN [key IN keys($edge_data) WHERE key <> 'fact_embedding' AND
                          $edge_data[key] IS NOT NULL]
-                         WHERE key IN keys(existing)) AND
-                     (CASE WHEN $edge_data.fact_embedding IS NULL
-                           THEN existing.fact_embedding IS NULL
-                           ELSE coalesce(existing.fact_embedding =
-                                vecf32($edge_data.fact_embedding), false) END)
+                         WHERE key IN keys(existing))__VECTOR_CHANGED__
                  ) END AS changed
             FOREACH (write_marker IN CASE WHEN match_count = 0 THEN [1] ELSE [] END |
                 CREATE (source)-[created:RELATES_TO]->(target)
-                SET created = $edge_data,
-                    created.fact_embedding = vecf32($edge_data.fact_embedding),
+                SET created = $edge_data__CREATED_VECTOR_SET__,
                     created._revision = 1)
             FOREACH (write_marker IN CASE WHEN match_count = 1 AND changed THEN [1] ELSE [] END |
-                SET existing = $edge_data,
-                    existing.fact_embedding = vecf32($edge_data.fact_embedding),
+                SET existing = $edge_data__EXISTING_VECTOR_SET__,
                     existing._revision = coalesce(prior_revision, 1) + 1)
             WITH source, target, changed
             OPTIONAL MATCH (source)-[saved:RELATES_TO]->(target)
@@ -133,17 +121,71 @@ def get_entity_edge_save_query(
             WHERE size(saved_matches) = 1
             RETURN saved_matches[0].uuid AS uuid,
                    saved_matches[0]._revision AS revision, changed AS changed
-        """
+        """)
+
+
+def get_entity_edge_save_query(
+    provider: GraphProvider,
+    has_aoss: bool = False,
+    *,
+    maintain_revision: bool = False,
+    include_vectors: bool = True,
+) -> str:
+    if maintain_revision:
+        if provider != GraphProvider.FALKORDB:
+            raise NotImplementedError('Edge revision maintenance requires FalkorDB')
+        # EasyOps: include_vectors=False（向量外置模式）时 changed 判定与 SET 子句
+        # 都不引用 fact_embedding，向量由上层写外置向量库。
+        vector_changed_clause = (
+            ' AND (CASE WHEN $edge_data.fact_embedding IS NULL'
+            ' THEN existing.fact_embedding IS NULL'
+            ' ELSE coalesce(existing.fact_embedding ='
+            ' vecf32($edge_data.fact_embedding), false) END)'
+            if include_vectors
+            else ''
+        )
+        created_vector_set = (
+            ', created.fact_embedding = vecf32($edge_data.fact_embedding)'
+            if include_vectors
+            else ''
+        )
+        existing_vector_set = (
+            ', existing.fact_embedding = vecf32($edge_data.fact_embedding)'
+            if include_vectors
+            else ''
+        )
+        return (
+            _EDGE_REVISION_SAVE_TEMPLATE
+            .replace('__VECTOR_CHANGED__', vector_changed_clause)
+            .replace('__CREATED_VECTOR_SET__', created_vector_set)
+            .replace('__EXISTING_VECTOR_SET__', existing_vector_set)
+        )
+        return (
+            _EDGE_REVISION_SAVE_TEMPLATE
+            .replace('__VECTOR_CHANGED__', vector_changed_clause)
+            .replace('__CREATED_VECTOR_SET__', created_vector_set)
+            .replace('__EXISTING_VECTOR_SET__', existing_vector_set)
+        )
+
     match provider:
         case GraphProvider.FALKORDB:
-            return """
+            # EasyOps: include_vectors=False（向量外置模式）时不写 fact_embedding
+            vector_set = (
+                "\n                SET e.fact_embedding = vecf32($edge_data.fact_embedding)"
+                if include_vectors
+                else ''
+            )
+            return (
+                """
                 MATCH (source:Entity {uuid: $edge_data.source_uuid})
                 MATCH (target:Entity {uuid: $edge_data.target_uuid})
                 MERGE (source)-[e:RELATES_TO {uuid: $edge_data.uuid}]->(target)
-                SET e = $edge_data
-                SET e.fact_embedding = vecf32($edge_data.fact_embedding)
+                SET e = $edge_data"""
+                + vector_set
+                + """
                 RETURN e.uuid AS uuid
             """
+            )
         case GraphProvider.NEPTUNE:
             return """
                 MATCH (source:Entity {uuid: $edge_data.source_uuid})
