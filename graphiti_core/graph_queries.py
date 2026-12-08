@@ -9,6 +9,17 @@ from typing_extensions import LiteralString
 
 from graphiti_core.driver.driver import GraphProvider
 
+
+def embeddings_enabled() -> bool:
+    import os
+
+    return os.getenv("GRAPH_EMBEDDINGS_ENABLED", "true").strip().lower() not in {
+        "0",
+        "false",
+        "no",
+        "off",
+    }
+
 # Mapping from Neo4j fulltext index names to FalkorDB node labels
 NEO4J_TO_FALKORDB_MAPPING = {
     'node_name_and_summary': 'Entity',
@@ -79,7 +90,7 @@ def get_fulltext_indices(provider: GraphProvider) -> list[LiteralString]:
         stopwords_str = str(STOPWORDS)
 
         # Use type: ignore to satisfy LiteralString requirement while maintaining single source of truth
-        return cast(
+        indices = cast(
             list[LiteralString],
             [
                 f"""CALL db.idx.fulltext.createNodeIndex(
@@ -104,16 +115,20 @@ def get_fulltext_indices(provider: GraphProvider) -> list[LiteralString]:
                                                 'name', 'group_id'
                                                 )""",
                 """CREATE FULLTEXT INDEX FOR ()-[e:RELATES_TO]-() ON (e.name, e.fact, e.group_id)""",
-                # EasyOps perf: 边向量索引（edge cosine KNN；无此索引时全表扫描
-                # 3.6 万边 ~1.5s，有索引 ~10ms）。存量 group 需手动补建：
-                # CREATE VECTOR INDEX FOR ()-[e:RELATES_TO]-() ON (e.fact_embedding)
-                #   OPTIONS {dimension: 1024, similarityFunction: 'cosine'}
-                # 节点向量索引同理（Entity.name_embedding / summary_embedding）
-                """CREATE VECTOR INDEX FOR ()-[e:RELATES_TO]-() ON (e.fact_embedding) OPTIONS {dimension: 1024, similarityFunction: 'cosine'}""",
-                """CREATE VECTOR INDEX FOR (n:Entity) ON (n.name_embedding) OPTIONS {dimension: 1024, similarityFunction: 'cosine'}""",
-                """CREATE VECTOR INDEX FOR (n:Entity) ON (n.summary_embedding) OPTIONS {dimension: 1024, similarityFunction: 'cosine'}""",
             ],
         )
+        if embeddings_enabled():
+            indices.extend(
+                cast(
+                    list[LiteralString],
+                    [
+                        """CREATE VECTOR INDEX FOR ()-[e:RELATES_TO]-() ON (e.fact_embedding) OPTIONS {dimension: 1024, similarityFunction: 'cosine'}""",
+                        """CREATE VECTOR INDEX FOR (n:Entity) ON (n.name_embedding) OPTIONS {dimension: 1024, similarityFunction: 'cosine'}""",
+                        """CREATE VECTOR INDEX FOR (n:Entity) ON (n.summary_embedding) OPTIONS {dimension: 1024, similarityFunction: 'cosine'}""",
+                    ],
+                )
+            )
+        return indices
 
     if provider == GraphProvider.KUZU:
         return [

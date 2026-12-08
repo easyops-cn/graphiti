@@ -263,10 +263,14 @@ class FalkorDriver(GraphDriver):
         graph = self._get_graph(self._database)
 
         # Convert datetime objects to ISO strings (FalkorDB does not support datetime objects directly)
-        params = convert_datetimes_to_strings(dict(kwargs))
+        query_options = dict(kwargs)
+        query_timeout_ms = query_options.pop("timeout", None)
+        params = convert_datetimes_to_strings(query_options)
 
         try:
-            result = await graph.query(cypher_query_, params)  # type: ignore[reportUnknownArgumentType]
+            result = await graph.query(
+                cypher_query_, params, timeout=query_timeout_ms
+            )  # type: ignore[reportUnknownArgumentType]
         except Exception as e:
             if 'already indexed' in str(e):
                 # check if index already exists

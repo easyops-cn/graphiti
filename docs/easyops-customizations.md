@@ -1,5 +1,41 @@
 # EasyOps Graphiti customizations
 
+## Optional FalkorDB vector indexes (2026-12-08)
+
+### Background
+
+Large graph imports spent substantial FalkorDB memory on embedding properties and vector indexes. Some offline deployments do not need semantic search.
+
+### Change
+
+FalkorDB startup index creation now reads `GRAPH_EMBEDDINGS_ENABLED`. When it is set to `false`, FalkorDB does not create the three vector indexes. Application writes still remain valid; embedding generation and backfill are disabled separately by the application configuration.
+
+### Configuration
+
+Set `GRAPH_EMBEDDINGS_ENABLED=false` before starting workers or API processes. This only prevents new index creation; existing vector indexes and properties must be removed or rebuilt separately.
+
+### Upgrade notes
+
+Keep the variable unset or set it to `true` for the existing semantic-search behavior. Search APIs must not be used in disabled deployments unless another fallback is added.
+
+## FalkorDB query timeout forwarding (2026-12-08)
+
+### Background
+
+FalkorDB callers passed `timeout` as a keyword argument to `execute_query`. The driver treated it as a Cypher parameter, so long-running scans and writes were never constrained by the intended query timeout and could keep a client connection occupied until FalkorDB closed it.
+
+### Change
+
+`FalkorDriver.execute_query` now removes `timeout` from Cypher parameters and forwards it as the millisecond timeout accepted by `Graph.query`. This is behavior-correcting for callers that already pass `timeout`; callers that previously expected the value to become a query parameter will now receive an explicit query timeout instead.
+
+### Configuration
+
+No new configuration is required. Existing callers should pass milliseconds, for example `600000` for ten minutes.
+
+### Upgrade notes
+
+When upgrading callers from the previous accidental parameter behavior, multiply any existing small values by 1,000 if they were intended as seconds. Very small values can now surface as query timeouts.
+
 ## Falkor vector parameter encoding (2026-12-07)
 
 ### Background
