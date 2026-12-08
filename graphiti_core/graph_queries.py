@@ -80,7 +80,15 @@ def get_range_indices(provider: GraphProvider) -> list[LiteralString]:
     ]
 
 
-def get_fulltext_indices(provider: GraphProvider) -> list[LiteralString]:
+def get_fulltext_indices(
+    provider: GraphProvider,
+    *,
+    include_vector_indexes: bool | None = None,
+) -> list[LiteralString]:
+    """EasyOps: include_vector_indexes=None 时沿用 embeddings_enabled() 历为；
+    显式传 False（向量外置模式）则不创建三条图向量索引（Episodic 索引不受影响）。"""
+    if include_vector_indexes is None:
+        include_vector_indexes = embeddings_enabled()
     if provider == GraphProvider.FALKORDB:
         from typing import cast
 
@@ -117,7 +125,7 @@ def get_fulltext_indices(provider: GraphProvider) -> list[LiteralString]:
                 """CREATE FULLTEXT INDEX FOR ()-[e:RELATES_TO]-() ON (e.name, e.fact, e.group_id)""",
             ],
         )
-        if embeddings_enabled():
+        if include_vector_indexes:
             indices.extend(
                 cast(
                     list[LiteralString],

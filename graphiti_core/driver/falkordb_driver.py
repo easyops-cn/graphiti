@@ -41,7 +41,11 @@ else:
         ) from None
 
 from graphiti_core.driver.driver import GraphDriver, GraphDriverSession, GraphProvider
-from graphiti_core.graph_queries import get_fulltext_indices, get_range_indices
+from graphiti_core.graph_queries import (
+    embeddings_enabled,
+    get_fulltext_indices,
+    get_range_indices,
+)
 from graphiti_core.utils.datetime_utils import convert_datetimes_to_strings
 
 logger = logging.getLogger(__name__)
@@ -176,6 +180,8 @@ class FalkorDriver(GraphDriver):
         content_storage_config: dict | None = None,
         # Flag to skip index building (used for cloned drivers)
         skip_index_build: bool = False,
+        # EasyOps: 向量外置模式——不创建三条图向量索引，图内不写向量属性
+        external_vector_mode: bool = False,
     ):
         """
         Initialize the FalkorDB driver.
@@ -203,6 +209,8 @@ class FalkorDriver(GraphDriver):
             database = 'default_db'
         self._database = database
         self._embedding_dimension = embedding_dimension
+        # EasyOps: 向量外置模式（写 Qdrant 等外置库时为 True）
+        self.external_vector_mode = external_vector_mode
         if falkor_db is not None:
             # If a FalkorDB instance is provided, use it directly
             self.client = falkor_db
@@ -871,7 +879,12 @@ class FalkorDriver(GraphDriver):
         try:
             if delete_existing:
                 await self.delete_all_indexes()
-            index_queries = get_range_indices(self.provider) + get_fulltext_indices(self.provider)
+            index_queries = get_range_indices(self.provider) + get_fulltext_indices(
+                self.provider,
+                include_vector_indexes=(
+                    embeddings_enabled() and not self.external_vector_mode
+                ),
+            )
             for query in index_queries:
                 try:
                     await self.execute_query(query)

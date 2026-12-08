@@ -623,11 +623,13 @@ class EntityNode(Node):
         if driver.graph_operations_interface:
             return await driver.graph_operations_interface.node_save(self, driver)
 
+        # EasyOps: 向量外置模式（driver.external_vector_mode）下不把 name_embedding/
+        # summary_embedding 写入图属性，向量由上层写外置向量库。
+        include_vectors = not getattr(driver, 'external_vector_mode', False)
+
         entity_data: dict[str, Any] = {
             'uuid': self.uuid,
             'name': self.name,
-            'name_embedding': self.name_embedding,
-            'summary_embedding': self.summary_embedding,
             'group_id': self.group_id,
             'summary': self.summary,
             'created_at': self.created_at,
@@ -638,6 +640,9 @@ class EntityNode(Node):
             # EasyOps: Synonyms as top-level field for BM25 + semantic search
             'synonyms': self.synonyms if self.synonyms else None,
         }
+        if include_vectors:
+            entity_data['name_embedding'] = self.name_embedding
+            entity_data['summary_embedding'] = self.summary_embedding
 
         if driver.provider == GraphProvider.KUZU:
             entity_data['attributes'] = json.dumps(self.attributes)
@@ -657,7 +662,12 @@ class EntityNode(Node):
             labels = ':'.join(self.labels + ['Entity'])
 
             result = await driver.execute_query(
-                get_entity_node_save_query(driver.provider, labels, maintain_revision=maintain_revision),
+                get_entity_node_save_query(
+                    driver.provider,
+                    labels,
+                    maintain_revision=maintain_revision,
+                    include_vectors=include_vectors,
+                ),
                 entity_data=entity_data,
             )
 

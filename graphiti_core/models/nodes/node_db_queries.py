@@ -167,10 +167,34 @@ def get_entity_node_save_query(
     has_aoss: bool = False,
     *,
     maintain_revision: bool = False,
+    include_vectors: bool = True,
 ) -> str:
     if maintain_revision:
         if provider != GraphProvider.FALKORDB:
             raise NotImplementedError('Entity revision maintenance requires FalkorDB')
+        # EasyOps: include_vectors=False（向量外置模式）时，changed 判定与 SET 子句
+        # 都不引用 name_embedding/summary_embedding，向量由上层写外置向量库。
+        vector_changed_clause = (
+            """
+                     AND (CASE WHEN $entity_data.name_embedding IS NULL
+                           THEN existing.name_embedding IS NULL
+                           ELSE coalesce(existing.name_embedding =
+                                vecf32($entity_data.name_embedding), false) END)
+                     AND (CASE WHEN $entity_data.summary_embedding IS NULL
+                           THEN existing.summary_embedding IS NULL
+                           ELSE coalesce(existing.summary_embedding =
+                                vecf32($entity_data.summary_embedding), false) END)"""
+            if include_vectors
+            else ''
+        )
+        vector_set_clause = (
+            """,
+                    n.name_embedding = vecf32($entity_data.name_embedding),
+                    n.summary_embedding = CASE WHEN $entity_data.summary_embedding IS NOT NULL
+                        THEN vecf32($entity_data.summary_embedding) ELSE NULL END"""
+            if include_vectors
+            else ''
+        )
         return f"""
             OPTIONAL MATCH (candidate:Entity {{uuid: $entity_data.uuid}})
             WITH collect(candidate) AS matches
@@ -193,35 +217,30 @@ def get_entity_node_save_query(
                      all(key IN [key IN keys($entity_data) WHERE key <> 'name_embedding' AND
                          key <> 'summary_embedding' AND $entity_data[key] IS NOT NULL]
                          WHERE key IN keys(existing)) AND
-                     all(label IN {labels.split(':')!r} WHERE label IN labels(existing)) AND
-                     (CASE WHEN $entity_data.name_embedding IS NULL
-                           THEN existing.name_embedding IS NULL
-                           ELSE coalesce(existing.name_embedding =
-                                vecf32($entity_data.name_embedding), false) END) AND
-                     (CASE WHEN $entity_data.summary_embedding IS NULL
-                           THEN existing.summary_embedding IS NULL
-                           ELSE coalesce(existing.summary_embedding =
-                                vecf32($entity_data.summary_embedding), false) END)
+                     all(label IN {labels.split(':')!r} WHERE label IN labels(existing)){vector_changed_clause}
                  ) END AS changed
             MERGE (n:Entity {{uuid: $entity_data.uuid}})
             FOREACH (write_marker IN CASE WHEN changed THEN [1] ELSE [] END |
                 SET n:{labels}
-                SET n = $entity_data,
-                    n.name_embedding = vecf32($entity_data.name_embedding),
-                    n.summary_embedding = CASE WHEN $entity_data.summary_embedding IS NOT NULL
-                        THEN vecf32($entity_data.summary_embedding) ELSE NULL END,
+                SET n = $entity_data{vector_set_clause},
                     n._revision = CASE WHEN existing IS NULL THEN 1
                         ELSE coalesce(current_revision, 1) + 1 END)
             RETURN n.uuid AS uuid, n._revision AS revision, changed AS changed
         """
     match provider:
         case GraphProvider.FALKORDB:
+            # EasyOps: include_vectors=False（向量外置模式）时不写两个向量属性
+            vector_set = (
+                """
+                SET n.name_embedding = vecf32($entity_data.name_embedding)
+                SET n.summary_embedding = CASE WHEN $entity_data.summary_embedding IS NOT NULL THEN vecf32($entity_data.summary_embedding) ELSE NULL END"""
+                if include_vectors
+                else ''
+            )
             return f"""
                 MERGE (n:Entity {{uuid: $entity_data.uuid}})
                 SET n:{labels}
-                SET n = $entity_data
-                SET n.name_embedding = vecf32($entity_data.name_embedding)
-                SET n.summary_embedding = CASE WHEN $entity_data.summary_embedding IS NOT NULL THEN vecf32($entity_data.summary_embedding) ELSE NULL END
+                SET n = $entity_data{vector_set}
                 RETURN n.uuid AS uuid
             """
         case GraphProvider.KUZU:
