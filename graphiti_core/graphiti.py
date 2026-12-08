@@ -18,6 +18,8 @@ import logging
 from datetime import datetime
 from time import time
 
+from typing import Any
+
 from dotenv import load_dotenv
 from pydantic import BaseModel
 from typing_extensions import LiteralString
@@ -145,6 +147,8 @@ class Graphiti:
         tracer: Tracer | None = None,
         trace_span_prefix: str = 'graphiti',
         pre_write_hook: 'PreWriteHook | None' = None,
+        # EasyOps: 向量外置接收器（Qdrant 等外置向量库适配器）
+        graph_vector_sink: Any | None = None,
     ):
         """
         Initialize a Graphiti instance.
@@ -238,6 +242,7 @@ class Graphiti:
             embedder=self.embedder,
             cross_encoder=self.cross_encoder,
             tracer=self.tracer,
+            graph_vector_sink=graph_vector_sink,
         )
 
         # Capture telemetry event
@@ -508,6 +513,7 @@ class Graphiti:
             self.embedder,
             maintain_entity_revisions=maintain_entity_revisions,
             maintain_edge_revisions=maintain_edge_revisions,
+            graph_vector_sink=self.clients.graph_vector_sink,
         )
 
         return episodic_edges, episode
@@ -1181,6 +1187,7 @@ class Graphiti:
                     entity_nodes=[],
                     entity_edges=[],
                     embedder=self.embedder,
+                    graph_vector_sink=self.clients.graph_vector_sink,
                 )
 
                 # Get previous episode context for each episode
@@ -1258,6 +1265,7 @@ class Graphiti:
                     self.embedder,
                     maintain_entity_revisions=maintain_entity_revisions,
                     maintain_edge_revisions=maintain_edge_revisions,
+                    graph_vector_sink=self.clients.graph_vector_sink,
                 )
 
                 end = time()
@@ -1531,6 +1539,7 @@ class Graphiti:
             self.embedder,
             maintain_entity_revisions=maintain_entity_revisions,
             maintain_edge_revisions=maintain_edge_revisions,
+            graph_vector_sink=self.clients.graph_vector_sink,
         )
         return AddTripletResults(edges=edges, nodes=nodes)
 

@@ -948,6 +948,8 @@ async def add_nodes_and_edges_bulk(
     *,
     maintain_entity_revisions: bool = False,
     maintain_edge_revisions: bool = False,
+    # EasyOps: 向量外置接收器；提供时落库数据不带向量键，写库成功后由 sink 同步外置向量库
+    graph_vector_sink: Any | None = None,
 ):
     if maintain_entity_revisions:
         _validate_bulk_entity_revision_input(driver, entity_nodes)
@@ -965,6 +967,7 @@ async def add_nodes_and_edges_bulk(
             driver=driver,
             **({'maintain_entity_revisions': True} if maintain_entity_revisions else {}),
             **({'maintain_edge_revisions': True} if maintain_edge_revisions else {}),
+            **({'graph_vector_sink': graph_vector_sink} if graph_vector_sink is not None else {}),
         )
         if maintain_entity_revisions or maintain_edge_revisions:
             return result
@@ -1021,6 +1024,8 @@ async def add_nodes_and_edges_bulk_tx(
     *,
     maintain_entity_revisions: bool = False,
     maintain_edge_revisions: bool = False,
+    # EasyOps: 向量外置接收器；提供时落库数据不带向量键，写库成功后由 sink 同步外置向量库
+    graph_vector_sink: Any | None = None,
 ):
     if maintain_entity_revisions:
         _validate_bulk_entity_revision_input(driver, entity_nodes)
@@ -1067,14 +1072,16 @@ async def add_nodes_and_edges_bulk_tx(
             'group_id': node.group_id,
             'summary': summary,
             'created_at': node.created_at,
-            'name_embedding': node.name_embedding,
-            'summary_embedding': node.summary_embedding,  # EasyOps: 双向量策略
             'labels': list(set(node.labels + ['Entity'])),
             'reasoning': reasoning,
             # EasyOps: Save type classification scores (same as nodes.py save())
             'type_scores': json.dumps(node.type_scores) if node.type_scores else None,
             'type_confidence': node.type_confidence,
         }
+        if graph_vector_sink is None:
+            # EasyOps: 双向量策略；外置模式下不写图内向量
+            entity_data['name_embedding'] = node.name_embedding
+            entity_data['summary_embedding'] = node.summary_embedding
 
         if driver.provider == GraphProvider.KUZU:
             attributes = convert_datetimes_to_strings(node.attributes) if node.attributes else {}
@@ -1114,8 +1121,9 @@ async def add_nodes_and_edges_bulk_tx(
             'expired_at': edge.expired_at,
             'valid_at': edge.valid_at,
             'invalid_at': edge.invalid_at,
-            'fact_embedding': edge.fact_embedding,
         }
+        if graph_vector_sink is None:
+            edge_data['fact_embedding'] = edge.fact_embedding
         trusted_edge_data = edge_data.copy() if maintain_edge_revisions else None
 
         if driver.provider == GraphProvider.KUZU:
@@ -1234,6 +1242,10 @@ async def add_nodes_and_edges_bulk_tx(
                     edge_receipts.append(record)
             else:
                 await tx.run(query, entity_edges=typed_edges)
+        # EasyOps: 写库成功后把带向量的对象交给外置向量库
+        if graph_vector_sink is not None:
+            await graph_vector_sink.upsert_entity_vectors(entity_nodes)
+            await graph_vector_sink.upsert_edge_vectors(entity_edges)
         if maintain_edge_revisions:
             return {'entities': receipts, 'edges': edge_receipts}
         if maintain_entity_revisions:

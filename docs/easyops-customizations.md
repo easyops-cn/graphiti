@@ -1,5 +1,28 @@
 # EasyOps Graphiti customizations
 
+## External vector mode (graph_vector_sink + include_vectors) (2026-12-08)
+
+### Background
+
+FalkorDB stored graph vectors (Entity.name_embedding/summary_embedding, RELATES_TO.fact_embedding) as in-graph properties; they consumed ~82% of used_memory on a 400k-node graph. The external vector mode moves these vectors to an external store (Qdrant) while FalkorDB keeps only graph topology and scalar properties.
+
+### Change
+
+- `FalkorDriver` accepts `external_vector_mode: bool = False`. When True:
+  - `build_indices_and_constraints` omits the three graph vector indexes (the `Episodic.content_embedding` Document-mode index is still created).
+  - `EntityNode.save` / `EntityEdge.save` derive `include_vectors=False` and omit vector properties from SET clauses and entity/edge data.
+  - `get_entity_node_save_query` / `get_entity_edge_save_query` accept `include_vectors: bool = True`; the revision-maintenance variants drop the vector comparison clauses from changed-detection as well.
+- `GraphitiClients` and `Graphiti.__init__` accept `graph_vector_sink`; `add_nodes_and_edges_bulk(_tx)` accept and forward it. When a sink is provided, bulk entity/edge data omits vector keys, and after a successful FalkorDB write the sink receives the node/edge objects (`upsert_entity_vectors`, `upsert_edge_vectors`) so the application can sync vectors to the external store.
+- Fixed a pre-existing bug: `falkordb_driver.py` used `embeddings_enabled()` without importing it (introduced 608ec8d), making index build fail with a swallowed NameError before the Episodic vector index was created.
+
+### Configuration
+
+Application-side: `GRAPH_VECTOR_STORE_TYPE=qdrant` (+ `QDRANT_URL`). Graphiti itself needs no new environment variables; the application constructs drivers/Graphiti with the sink and mode.
+
+### Upgrade notes
+
+Default behavior is unchanged (`external_vector_mode=False`, no sink). In external mode FalkorDB no longer stores graph vectors; semantic search must go through the external store (the application implements this). Dedup hybrid search inside Graphiti degrades to BM25-only for vector components in external mode.
+
 ## Optional FalkorDB vector indexes (2026-12-08)
 
 ### Background

@@ -14,6 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 """
 
+from typing import Any
+
 from pydantic import BaseModel, ConfigDict
 
 from graphiti_core.cross_encoder import CrossEncoderClient
@@ -29,5 +31,7 @@ class GraphitiClients(BaseModel):
     embedder: EmbedderClient
     cross_encoder: CrossEncoderClient
     tracer: Tracer
+    # EasyOps: 向量外置模式接收器（None = 历史行为，向量写图属性）
+    graph_vector_sink: Any | None = None
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
