@@ -8,7 +8,7 @@ Large graph imports spent substantial FalkorDB memory on embedding properties an
 
 ### Change
 
-FalkorDB startup index creation now reads `GRAPH_EMBEDDINGS_ENABLED`. When it is set to `false`, FalkorDB does not create the three vector indexes. Application writes still remain valid; embedding generation and backfill are disabled separately by the application configuration.
+FalkorDB startup index creation now reads `GRAPH_EMBEDDINGS_ENABLED`. When it is set to `false`, FalkorDB does not create any vector index, including the dedicated `Episodic.content_embedding` index. Application writes still remain valid; embedding generation and backfill are disabled separately by the application configuration.
 
 ### Configuration
 

@@ -883,20 +883,21 @@ class FalkorDriver(GraphDriver):
                     # Re-raise other errors
                     raise
 
-            # Create vector index for Episodic.content_embedding (Document mode fast lane)
-            # This index enables semantic search on episodes before entity extraction completes
-            try:
-                await self.execute_query(
-                    f"CREATE VECTOR INDEX FOR (e:Episodic) ON (e.content_embedding) "
-                    f"OPTIONS {{dimension:{self._embedding_dimension}, similarityFunction:'cosine'}}"
-                )
-            except Exception as e:
-                # Index may already exist or connection error
-                if 'already indexed' not in str(e).lower() and 'already exists' not in str(e).lower():
-                    if 'connection closed' in str(e).lower() or 'connectionerror' in str(type(e).__name__).lower():
-                        logger.warning(f"Connection error while creating Episodic vector index: {e}")
-                    else:
-                        logger.warning(f"Failed to create Episodic content_embedding vector index: {e}")
+            if embeddings_enabled():
+                # Create vector index for Episodic.content_embedding (Document mode fast lane)
+                # This index enables semantic search on episodes before entity extraction completes
+                try:
+                    await self.execute_query(
+                        f"CREATE VECTOR INDEX FOR (e:Episodic) ON (e.content_embedding) "
+                        f"OPTIONS {{dimension:{self._embedding_dimension}, similarityFunction:'cosine'}}"
+                    )
+                except Exception as e:
+                    # Index may already exist or connection error
+                    if 'already indexed' not in str(e).lower() and 'already exists' not in str(e).lower():
+                        if 'connection closed' in str(e).lower() or 'connectionerror' in str(type(e).__name__).lower():
+                            logger.warning(f"Connection error while creating Episodic vector index: {e}")
+                        else:
+                            logger.warning(f"Failed to create Episodic content_embedding vector index: {e}")
         except Exception as e:
             # Catch any unexpected errors to prevent background task from crashing
             logger.error(f"Error in build_indices_and_constraints: {e}", exc_info=True)
