@@ -1,5 +1,23 @@
 # EasyOps Graphiti customizations
 
+## FalkorDB relation business key index (2026-12-09)
+
+### Background
+
+Structured bulk upserts look up existing `RELATES_TO` edges by `business_key` in batches. On large graphs, FalkorDB scanned all relationships when this property had no index and the batch lookup timed out.
+
+### Change
+
+FalkorDB startup initialization now creates a range index on `RELATES_TO.business_key`. Existing deployments must create the index manually:
+
+```cypher
+CREATE INDEX FOR ()-[e:RELATES_TO]-() ON (e.business_key)
+```
+
+### Upgrade notes
+
+Create the index before importing or resuming a large structured relation batch. Fresh FalkorDB groups receive it automatically.
+
 ## Optional FalkorDB vector indexes (2026-12-08)
 
 ### Background
