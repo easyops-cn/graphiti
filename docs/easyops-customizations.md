@@ -13,6 +13,7 @@ FalkorDB stored graph vectors (Entity.name_embedding/summary_embedding, RELATES_
   - `EntityNode.save` / `EntityEdge.save` derive `include_vectors=False` and omit vector properties from SET clauses and entity/edge data.
   - `get_entity_node_save_query` / `get_entity_edge_save_query` accept `include_vectors: bool = True`; the revision-maintenance variants drop the vector comparison clauses from changed-detection as well.
 - `GraphitiClients` and `Graphiti.__init__` accept `graph_vector_sink`; `add_nodes_and_edges_bulk(_tx)` accept and forward it. When a sink is provided, bulk entity/edge data omits vector keys, and after a successful FalkorDB write the sink receives the node/edge objects (`upsert_entity_vectors`, `upsert_edge_vectors`) so the application can sync vectors to the external store.
+- `remove_episode` now returns `{'nodes': [...], 'edges': [...]}` with the uuids it deleted, so the application can clean external vectors for episode-deleted elements.
 - Fixed a pre-existing bug: `falkordb_driver.py` used `embeddings_enabled()` without importing it (introduced 608ec8d), making index build fail with a swallowed NameError before the Episodic vector index was created.
 
 ### Configuration

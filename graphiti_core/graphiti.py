@@ -1568,7 +1568,13 @@ class Graphiti:
                 if record['episode_count'] == 1:
                     nodes_to_delete.append(node)
 
-        await Edge.delete_by_uuids(self.driver, [edge.uuid for edge in edges_to_delete])
-        await Node.delete_by_uuids(self.driver, [node.uuid for node in nodes_to_delete])
+        deleted_edge_uuids = [edge.uuid for edge in edges_to_delete]
+        deleted_node_uuids = [node.uuid for node in nodes_to_delete]
+
+        await Edge.delete_by_uuids(self.driver, deleted_edge_uuids)
+        await Node.delete_by_uuids(self.driver, deleted_node_uuids)
 
         await episode.delete(self.driver)
+
+        # EasyOps: 返回随 episode 删除的 uuid 清单，供上层同步外置向量库
+        return {'nodes': deleted_node_uuids, 'edges': deleted_edge_uuids}
