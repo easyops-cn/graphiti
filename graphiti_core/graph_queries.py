@@ -35,7 +35,7 @@ def get_range_indices(provider: GraphProvider) -> list[LiteralString]:
             # Community node
             'CREATE INDEX FOR (n:Community) ON (n.uuid)',
             # RELATES_TO edge
-            'CREATE INDEX FOR ()-[e:RELATES_TO]-() ON (e.uuid, e.group_id, e.name, e.created_at, e.expired_at, e.valid_at, e.invalid_at)',
+            'CREATE INDEX FOR ()-[e:RELATES_TO]-() ON (e.uuid, e.group_id, e.name, e.business_key, e.created_at, e.expired_at, e.valid_at, e.invalid_at)',
             # MENTIONS edge
             'CREATE INDEX FOR ()-[e:MENTIONS]-() ON (e.uuid, e.group_id)',
             # HAS_MEMBER edge

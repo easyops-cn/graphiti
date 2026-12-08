@@ -1,5 +1,19 @@
 # EasyOps Graphiti customizations
 
+## Entity synonym record round-trip (2026-12-08)
+
+### Background
+
+`EntityNode.get_by_uuid` read the top-level FalkorDB `synonyms` column, but the record mapper dropped it before constructing the node. A later `EntityNode.save(..., maintain_revision=True)` therefore wrote `None`, so any update that loaded and saved a complete node erased existing aliases.
+
+### Change
+
+`get_entity_node_from_record` now excludes legacy synonyms from `attributes` and restores them as the top-level `EntityNode.synonyms` field used by BM25, semantic search, and summary embedding generation.
+
+### Upgrade notes
+
+No configuration change is required. Existing rows retain their stored `synonyms` value; only complete-node read/save round trips are corrected.
+
 ## Falkor vector parameter encoding (2026-12-07)
 
 ### Background
@@ -8,7 +22,7 @@ FalkorDB's Python client serializes parameter values recursively. A 5,000-row bu
 
 ### Change
 
-Falkor-specific bulk entity and relation writers wrap numeric vectors in `FalkorVectorf32`. Its compact `__str__` emits a valid Falkor parameter list in one pass. Query semantics are unchanged: the same numeric list reaches FalkorDB, and `vecf32(...)` still converts it before storage.
+Falkor-specific bulk entity and relation writers wrap numeric vectors in `FalkorVectorf32`. Its compact `__str__` emits a valid Falkor parameter list in one pass with nine significant decimal digits. Query semantics are unchanged at float32 storage precision: nine digits round-trip a Python binary32 value, FalkorDB stores the same `vecf32` result, and generic Python doubles are narrowed only to the precision already imposed by `vecf32`. A local random-vector benchmark reduced a 5,000-row entity write from 4.63s to 3.25s.
 
 ### Configuration
 
@@ -261,3 +275,17 @@ other non-Graphiti paths remain separate revision work.
 ## Bulk dedup test baseline
 
 The in-memory `dedupe_nodes_bulk` path uses deterministic normalized-name and MinHash matching rather than the former `resolve_extracted_nodes` callback. Three stale callback-based tests were repaired to assert real canonical object reuse, directed UUID maps, sparse singleton/unmatched maps, and that the external resolver is not called; a real MinHash case was added. Production deduplication was not changed. The parent regression run passed 676 tests with two existing warnings. Future upgrades should preserve tests against the algorithm that actually executes rather than mocked legacy callbacks. The current batch-wide candidate search does not enforce tenant or label boundaries; that guarantee is not asserted by these repaired tests.
+
+## 42. Bulk relation business-key lookup index
+
+### Modification background
+
+Endpoint-based relation lookup degrades into a large relation scan on FalkorDB when a bulk request contains thousands of edges. A timeout must not be interpreted as "no existing relation"; that would create duplicates during replay.
+
+### Modification
+
+`RELATES_TO.business_key` is included in range indexes. Bulk requests may supply a stable `business_key`; the bulk relation lookup uses the tenant plus business key directly and falls back to endpoint identity only for callers that omit it. Lookup failures now raise instead of treating the page as empty. The writer stores `business_key` as a system attribute and preserves it when creating the next temporal version.
+
+### Upgrade notes
+
+Fresh graphs get the index from standard index initialization. Existing graphs need the `RELATES_TO.business_key` range index before using key-based bulk replay; existing edges without a business key continue to use endpoint lookup.

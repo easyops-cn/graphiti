@@ -56,7 +56,7 @@ class FalkorVectorf32:
         self.values = values
 
     def __str__(self):
-        return '[' + ','.join(format(float(value), '.17g') for value in self.values) + ']'
+        return '[' + ','.join(format(float(value), '.9g') for value in self.values) + ']'
 
 
 STOPWORDS = [

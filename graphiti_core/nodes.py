@@ -950,6 +950,7 @@ def get_entity_node_from_record(record: Any, provider: GraphProvider) -> EntityN
         attributes.pop('name_embedding', None)
         attributes.pop('summary_embedding', None)  # EasyOps fix: exclude from prompt context
         attributes.pop('summary', None)
+        attributes.pop('synonyms', None)
         attributes.pop('created_at', None)
         attributes.pop('labels', None)
 
@@ -983,6 +984,7 @@ def get_entity_node_from_record(record: Any, provider: GraphProvider) -> EntityN
         labels=labels,
         created_at=parse_db_date(record['created_at']),  # type: ignore
         summary=record['summary'],
+        synonyms=record.get('synonyms'),
         attributes=attributes,
         reasoning=reasoning,
         type_scores=type_scores,
