@@ -1049,12 +1049,27 @@ class FalkorDriver(GraphDriver):
         if ip_groups and has_non_ip_words:
             return self._build_mixed_ip_query(ip_groups, filtered_words)
 
+        # EasyOps: Business codes (for example MCS0015HP01) require prefix
+        # matching because FalkorDB's English analyzer does not index the
+        # complete alphanumeric token as an exact term.
+        code_pattern = re.compile(r'^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9]+$')
+        has_business_code = any(code_pattern.fullmatch(word) for word in filtered_words)
         # EasyOps: identifier-shaped queries use AND (space join), others OR
-        joiner = ' ' if self._is_identifier_query(query, filtered_words) else ' | '
+        joiner = (
+            ' '
+            if has_business_code
+            or self._is_identifier_query(query, filtered_words)
+            else ' | '
+        )
         # EasyOps: 去重保序——重复 token（如 IP 10.44.44.44 → 10/44/44/44）
         # 在 AND 语义下会被解析为要求词频，导致含该 token 的文档反而不命中
         seen: set[str] = set()
         deduped = [w for w in filtered_words if not (w in seen or seen.add(w))]
+        if has_business_code:
+            deduped = [
+                f'{word}*' if code_pattern.fullmatch(word) else word
+                for word in deduped
+            ]
         sanitized_query = joiner.join(deduped)
 
         # If the query is too long return no query

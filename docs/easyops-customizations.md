@@ -1,5 +1,34 @@
 # EasyOps Graphiti customizations
 
+## FalkorDB business-code prefix fulltext (2026-12-10)
+
+### Background
+
+FalkorDB's English fulltext analyzer did not return a complete alphanumeric
+business code such as `MCS0015HP01` as an exact term. Identifier-shaped BM25
+queries therefore silently returned zero rows even when the entity existed and
+the `Entity` fulltext index contained 623k documents.
+
+### Change
+
+`FalkorDriver.build_fulltext_query` recognizes mixed-letter-and-number tokens as
+business codes, joins them with AND semantics, and emits a prefix query
+(`MCS0015HP01*`). Other text stays a normal term; pure IP octets and numeric
+fragments retain the existing identifier AND strategy without prefix matching.
+This restores BM25 candidates for product, SKU, SKC, and BOM identifiers while
+continuing to rely on the downstream Cypher tenant filter.
+
+### Configuration
+
+No new configuration. This behavior applies to FalkorDB fulltext queries built
+by Graphiti.
+
+### Upgrade notes
+
+Preserve the prefix marker only after FalkorDB sanitization, do not prefix bare
+numbers, and retain the existing mixed-IP grouping behavior. Update
+`tests/unit/test_bm25_fix.py` together with any change to business-code syntax.
+
 ## External vector mode (graph_vector_sink + include_vectors) (2026-12-08)
 
 ### Background
@@ -124,6 +153,7 @@ Keep the `:Entity` label and the `:RELATES_TO` type in both the single-item and 
 
 | Area | Change | Scope |
 |---|---|---|
+| FalkorDB business-code prefix fulltext | Add prefix matching for mixed alphanumeric business codes so BM25 returns SKC/SKU/BOM candidates | FalkorDB fulltext query builder only |
 | Falkor vector parameter encoding | Encode 1024-dimensional vectors with one compact string instead of recursive per-float serialization | FalkorDB fast entity saves and connector relation writes |
 | Qwen reranker circuit breaker | Stop calling a degraded reranker and expose degraded ranking state | `QwenRerankerClient` only |
 | Indexed save queries | Anchor entity and relation candidate matches to `:Entity` / `:RELATES_TO` so FalkorDB uses the uuid index | FalkorDB opted-in single and typed bulk entity/relation saves only |
