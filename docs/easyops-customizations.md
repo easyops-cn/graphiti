@@ -1,5 +1,21 @@
 # EasyOps Graphiti customizations
 
+## Typed relation revision receipts (2026-12-17)
+
+### Background
+
+Revision-aware typed writes could persist an edge but return no receipt because the
+readback was limited to RELATES_TO even for other physical types.
+
+### Change
+
+Read back between the bound endpoints by runtime type and UUID. Preserve the
+single-match guard, revision calculation, and unchanged retry semantics.
+
+### Configuration
+
+No new settings or migration. Applies to FalkorDB typed writes with revision maintenance.
+
 ## FalkorDB business-code prefix fulltext (2026-12-10)
 
 ### Background
@@ -153,6 +169,7 @@ Keep the `:Entity` label and the `:RELATES_TO` type in both the single-item and 
 
 | Area | Change | Scope |
 |---|---|---|
+| Typed revision receipts | Match the written type and UUID on readback | FalkorDB typed bulk writes |
 | FalkorDB business-code prefix fulltext | Add prefix matching for mixed alphanumeric business codes so BM25 returns SKC/SKU/BOM candidates | FalkorDB fulltext query builder only |
 | Falkor vector parameter encoding | Encode 1024-dimensional vectors with one compact string instead of recursive per-float serialization | FalkorDB fast entity saves and connector relation writes |
 | Qwen reranker circuit breaker | Stop calling a degraded reranker and expose degraded ranking state | `QwenRerankerClient` only |
@@ -245,6 +262,9 @@ The opted-in single relation query compares the complete effective replacement m
 There is no environment setting. Bulk relation create calls the opt-in save; Bulk relation update calls temporal replacement after its unchanged check. Other Graphiti callers, typed bulk relation writers, Triplet, Episode, hard delete, and cascade delete retain their existing paths.
 
 ## Upgrade notes
+
+Keep typed readback distinct from fixed RELATES_TO writes. Verify a non-RELATES_TO
+insert and its identical retry return the same UUID and revision, with changed true then false.
 
 This is lazy initialization, not a full migration of existing graph data. Do not treat `_revision` as a complete graph-wide concurrency gate until the remaining write paths and a migration are completed and validated. Bulk responses and partial-success behavior remain unchanged. A future Graphiti upgrade must retain both FalkorDB query paths' global UUID counts, endpoint and tenant gates, live revision capture, identity validation before graph I/O, and exact return shapes. Opted-in entity queries must use an untyped UUID pre-read followed by a runtime `Entity` label check, including on a graph where the label has never existed. The Bulk full-replacement update path must request both stored vectors explicitly; default entity reads must keep vectors out of model fields and prompt attributes unless requested. Opted-in relation queries must count all endpoint UUID candidates across labels and compare existing relation endpoint node identity before writes; UUID string equality alone is insufficient. Opted-in single saves must compare the effective full property map (and node labels), skip all writes for exact no-ops, and validate live UUID/revision/changed receipts while preserving UUID-only external rows. Opted-in single relation saves must not unconditionally typed-`MERGE` an existing UUID on a cold physical type; keep conditional creation, direct updates and a post-write actual-UUID receipt. Temporal replacement must remain a single query so failure does not leave only the old edge expired.
 

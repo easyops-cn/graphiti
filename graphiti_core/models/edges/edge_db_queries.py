@@ -481,7 +481,7 @@ def get_entity_edge_save_bulk_query_by_type(
                     existing.fact_embedding = vecf32($edge.fact_embedding),
                     existing._revision = next_revision)
             WITH source, target, changed, prior_uuid
-            OPTIONAL MATCH (source)-[saved:RELATES_TO]->(target)
+            OPTIONAL MATCH (source)-[saved]->(target)
             WHERE type(saved) = $edge.name AND saved.uuid = $edge.uuid
             WITH changed, prior_uuid, collect(saved) AS saved_matches
             WHERE size(saved_matches) = 1
