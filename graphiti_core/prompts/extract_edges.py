@@ -30,10 +30,6 @@ class Edge(BaseModel):
     target_entity_id: int = Field(
         ..., description='The id of the target entity from the ENTITIES list'
     )
-    fact: str = Field(
-        ...,
-        description='A natural language description of the relationship between the entities, paraphrased from the source text',
-    )
     reasoning: str = Field(
         ...,
         description='Brief reasoning (1-2 sentences) explaining why this relationship was extracted '
@@ -150,7 +146,7 @@ You may use information from the PREVIOUS MESSAGES only to disambiguate referenc
 2. Each fact must involve two **distinct** entities.
 3. Use a SCREAMING_SNAKE_CASE string as the `relation_type` (e.g., FOUNDED, WORKS_AT).
 4. Do not emit duplicate or semantically redundant facts.
-5. The `fact` should closely paraphrase the original source sentence(s). Do not verbatim quote the original text.
+5. Return only the requested structured fields. Do not paraphrase the source sentence.
 6. Use `REFERENCE_TIME` to resolve vague or relative temporal expressions (e.g., "last week").
 7. Do **not** hallucinate or infer temporal bounds from unrelated events.
 8. **Reasoning Requirement**: For each extracted edge, provide a brief `reasoning` (1-2 sentences) explaining:

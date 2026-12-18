@@ -179,11 +179,13 @@ async def edge_fulltext_search(
             driver, query, search_filter, group_ids, limit
         )
 
-    # fulltext search over facts
-    fuzzy_query = fulltext_query(query, group_ids, driver)
+    falkor = driver.provider == GraphProvider.FALKORDB
+    fuzzy_query = fulltext_query(query, None if falkor else group_ids, driver)
 
     if fuzzy_query == '':
         return []
+    if falkor:
+        fuzzy_query = f'@name:({fuzzy_query})'
 
     # EasyOps perf fix: anchor the MATCH on indexed node uuids.
     # The original pattern MATCH (n:Entity)-[e:RELATES_TO {uuid: rel.uuid}]->(m:Entity)
@@ -194,6 +196,11 @@ async def edge_fulltext_search(
     YIELD relationship AS rel, score
     MATCH (n:Entity {uuid: rel.source_uuid})-[e:RELATES_TO {uuid: rel.uuid}]->(m:Entity {uuid: rel.target_uuid})
     """
+    if falkor:
+        match_query = '''
+        YIELD relationship AS e, score
+        WITH e, score, startNode(e) AS n, endNode(e) AS m
+        '''
     if driver.provider == GraphProvider.KUZU:
         match_query = """
         YIELD node, score
@@ -206,6 +213,8 @@ async def edge_fulltext_search(
 
     if group_ids is not None:
         filter_queries.append('e.group_id IN $group_ids')
+        if falkor:
+            filter_queries.extend(['n.group_id = e.group_id', 'm.group_id = e.group_id'])
         filter_params['group_ids'] = group_ids
 
     filter_query = ''
@@ -297,6 +306,8 @@ async def edge_similarity_search(
     limit: int = RELEVANT_SCHEMA_LIMIT,
     min_score: float = DEFAULT_MIN_SCORE,
 ) -> list[EntityEdge]:
+    if driver.provider == GraphProvider.FALKORDB:
+        return []
     if driver.search_interface:
         return await driver.search_interface.edge_similarity_search(
             driver,
@@ -1437,6 +1448,8 @@ async def get_relevant_edges(
     min_score: float = DEFAULT_MIN_SCORE,
     limit: int = RELEVANT_SCHEMA_LIMIT,
 ) -> list[list[EntityEdge]]:
+    if driver.provider == GraphProvider.FALKORDB:
+        return [[] for edge in edges]
     if len(edges) == 0:
         return []
 
@@ -1622,6 +1635,8 @@ async def get_edge_invalidation_candidates(
     min_score: float = DEFAULT_MIN_SCORE,
     limit: int = RELEVANT_SCHEMA_LIMIT,
 ) -> list[list[EntityEdge]]:
+    if driver.provider == GraphProvider.FALKORDB:
+        return [[] for edge in edges]
     if len(edges) == 0:
         return []
 

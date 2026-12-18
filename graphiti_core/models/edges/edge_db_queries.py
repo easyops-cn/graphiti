@@ -101,7 +101,7 @@ _EDGE_REVISION_SAVE_TEMPLATE = ("""
             WITH match_count, existing, prior_revision, source, target,
                  CASE WHEN match_count = 0 THEN true ELSE NOT (
                      all(key IN [key IN keys(existing) WHERE key <> '_revision' AND
-                         key <> 'fact_embedding']
+                         key <> 'fact_embedding' AND key <> 'fact']
                          WHERE key IN keys(compared) AND compared[key] IS NOT NULL AND
                                existing[key] = compared[key]) AND
                      all(key IN [key IN keys(compared) WHERE key <> 'fact_embedding' AND
@@ -295,7 +295,6 @@ def get_entity_edge_temporal_replace_query(provider: GraphProvider) -> str:
             old._revision = coalesce(prior_revision, 1) + 1
         CREATE (source)-[new:RELATES_TO]->(target)
         SET new = $edge_data
-        SET new.fact_embedding = vecf32($edge_data.fact_embedding)
         SET new._revision = 1
         RETURN old.uuid AS old_uuid, new.uuid AS new_uuid
     """
@@ -335,7 +334,6 @@ def get_entity_edge_temporal_replace_from_snapshot_query(
             old._revision = coalesce(prior_revision, 1) + 1
         CREATE (old_source)-[new:RELATES_TO]->(old_target)
         SET new = $edge_data
-        SET new.fact_embedding = vecf32($edge_data.fact_embedding)
         SET new._revision = 1
         RETURN old.uuid AS old_uuid, new.uuid AS new_uuid
     """
@@ -350,7 +348,6 @@ def get_entity_edge_save_bulk_query(provider: GraphProvider, has_aoss: bool = Fa
                 MATCH (target:Entity {uuid: edge.target_node_uuid})
                 MERGE (source)-[r:RELATES_TO {uuid: edge.uuid}]->(target)
                 SET r = edge
-                SET r.fact_embedding = vecf32(edge.fact_embedding)
                 WITH r, edge
                 RETURN edge.uuid AS uuid
             """
@@ -460,7 +457,7 @@ def get_entity_edge_save_bulk_query_by_type(
                       THEN true
                       ELSE NOT (
                           all(property_key IN [key IN keys(existing)
-                               WHERE key <> '_revision' AND key <> 'fact_embedding']
+                               WHERE key <> '_revision' AND key <> 'fact_embedding' AND key <> 'fact']
                               WHERE property_key IN keys(compared) AND
                                     CASE WHEN compared[property_key] IS NULL THEN false
                                          ELSE existing[property_key] = compared[property_key]
@@ -468,11 +465,7 @@ def get_entity_edge_save_bulk_query_by_type(
                           all(property_key IN keys(compared)
                               WHERE property_key = 'fact_embedding' OR
                                     compared[property_key] IS NULL OR
-                                    property_key IN keys(existing)) AND
-                          ((existing.fact_embedding IS NULL AND $edge.fact_embedding IS NULL) OR
-                           (existing.fact_embedding IS NOT NULL AND
-                            $edge.fact_embedding IS NOT NULL AND
-                            existing.fact_embedding = vecf32($edge.fact_embedding)))
+                                    property_key IN keys(existing))
                       )
                  END AS changed
             WITH source, target, existing, prior_uuid, changed,
@@ -483,11 +476,9 @@ def get_entity_edge_save_bulk_query_by_type(
             FOREACH (_ IN CASE WHEN changed AND existing IS NULL THEN [1] ELSE [] END |
                 MERGE (source)-[created:{edge_type}]->(target)
                 SET created = {stored},
-                    created.fact_embedding = vecf32($edge.fact_embedding),
                     created._revision = next_revision)
             FOREACH (_ IN CASE WHEN changed AND existing IS NOT NULL THEN [1] ELSE [] END |
                 SET existing = {stored},
-                    existing.fact_embedding = vecf32($edge.fact_embedding),
                     existing._revision = next_revision)
             WITH source, target, changed, prior_uuid
             OPTIONAL MATCH (source)-[saved]->(target)
@@ -512,7 +503,6 @@ def get_entity_edge_save_bulk_query_by_type(
                 MATCH (target:Entity {{uuid: edge.target_node_uuid}})
                 MERGE (source)-[r:{safe_edge_type}]->(target)
                 SET r = {'edge.stored' if compact else 'edge'}
-                SET r.fact_embedding = vecf32(edge.fact_embedding)
                 WITH r, edge
                 RETURN edge.uuid AS uuid
             """
@@ -567,7 +557,6 @@ def get_entity_edge_return_query(provider: GraphProvider) -> str:
         e.group_id AS group_id,
         e.created_at AS created_at,
         e.name AS name,
-        e.fact AS fact,
         e.episodes AS episodes,
         e.expired_at AS expired_at,
         e.valid_at AS valid_at,

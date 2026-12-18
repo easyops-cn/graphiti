@@ -29,17 +29,13 @@ from graphiti_core.edges import (
     create_entity_edge_embeddings,
 )
 from graphiti_core.graphiti_types import GraphitiClients
-from graphiti_core.helpers import MAX_REFLEXION_ITERATIONS, semaphore_gather
+from graphiti_core.helpers import semaphore_gather
 from graphiti_core.llm_client import LLMClient
 from graphiti_core.llm_client.config import ModelSize
 from graphiti_core.nodes import CommunityNode, EntityNode, EpisodicNode
 from graphiti_core.prompts import prompt_library
 from graphiti_core.prompts.dedupe_edges import EdgeDuplicate, EdgeDuplicateWithScores
-from graphiti_core.prompts.extract_edges import ExtractedEdges, MissingFacts
-from graphiti_core.search.search import search
-from graphiti_core.search.search_config import SearchResults
-from graphiti_core.search.search_config_recipes import EDGE_HYBRID_SEARCH_RRF
-from graphiti_core.search.search_filters import SearchFilters
+from graphiti_core.prompts.extract_edges import ExtractedEdges
 from graphiti_core.utils.datetime_utils import ensure_utc, utc_now
 from graphiti_core.utils.maintenance.dedup_helpers import _normalize_string_exact
 
@@ -141,88 +137,15 @@ async def extract_edges(
         'custom_prompt': '',
     }
 
-    facts_missed = True
-    reflexion_iterations = 0
-    llm_call_count = 0
-    while facts_missed and reflexion_iterations <= MAX_REFLEXION_ITERATIONS:
-        llm_start = time()
-        llm_response = await llm_client.generate_response(
-            prompt_library.extract_edges.edge(context),
-            response_model=ExtractedEdges,
-            max_tokens=extract_edges_max_tokens,
-            group_id=group_id,
-            prompt_name='extract_edges.edge',
-        )
-        llm_call_count += 1
-        perf_logger.info(f'[PERF]       └─ extract_edges LLM call #{llm_call_count}: {(time() - llm_start)*1000:.0f}ms')
-        edges_data = ExtractedEdges(**llm_response).edges
-
-        context['extracted_facts'] = [edge_data.fact for edge_data in edges_data]
-
-        reflexion_iterations += 1
-        if reflexion_iterations < MAX_REFLEXION_ITERATIONS:
-            llm_start = time()
-            reflexion_response = await llm_client.generate_response(
-                prompt_library.extract_edges.reflexion(context),
-                response_model=MissingFacts,
-                max_tokens=extract_edges_max_tokens,
-                group_id=group_id,
-                prompt_name='extract_edges.reflexion',
-            )
-            llm_call_count += 1
-            perf_logger.info(f'[PERF]       └─ extract_edges reflexion #{llm_call_count}: {(time() - llm_start)*1000:.0f}ms')
-
-            reflexion_result = MissingFacts(**reflexion_response)
-
-            # Handle negative reflexion: remove facts that shouldn't have been extracted
-            facts_to_remove = reflexion_result.facts_to_remove
-            if facts_to_remove:
-                facts_to_remove_set = set(facts_to_remove)
-                original_count = len(edges_data)
-                edges_data = [e for e in edges_data if e.fact not in facts_to_remove_set]
-                logger.info(
-                    f'Negative reflexion removed {original_count - len(edges_data)} facts: '
-                    f'{facts_to_remove}'
-                )
-                # Update context with cleaned facts
-                context['extracted_facts'] = [edge_data.fact for edge_data in edges_data]
-
-            # Handle fact corrections: update relation_type
-            facts_to_correct = reflexion_result.facts_to_correct
-            if facts_to_correct:
-                correction_map = {c.original_fact: c for c in facts_to_correct}
-                for edge_data in edges_data:
-                    if edge_data.fact in correction_map:
-                        correction = correction_map[edge_data.fact]
-                        if correction.issue == 'wrong_relation_type' and correction.corrected_relation_type:
-                            old_type = edge_data.relation_type
-                            edge_data.relation_type = correction.corrected_relation_type
-                            logger.info(
-                                f'Corrected relation_type for fact "{edge_data.fact}": '
-                                f'{old_type} -> {correction.corrected_relation_type}'
-                            )
-                        elif correction.issue == 'nonexistent_relationship':
-                            # Mark for removal
-                            facts_to_remove_set = facts_to_remove_set if facts_to_remove else set()
-                            facts_to_remove_set.add(edge_data.fact)
-                            logger.info(f'Marked nonexistent relationship for removal: "{edge_data.fact}"')
-
-                # Final filter for nonexistent relationships
-                if facts_to_correct:
-                    edges_data = [e for e in edges_data if e.fact not in facts_to_remove_set]
-                    context['extracted_facts'] = [edge_data.fact for edge_data in edges_data]
-
-            # Handle positive reflexion: add missed facts to next extraction
-            missing_facts = reflexion_result.missing_facts
-
-            custom_prompt = 'The following facts were missed in a previous extraction: '
-            for fact in missing_facts:
-                custom_prompt += f'\n{fact},'
-
-            context['custom_prompt'] = custom_prompt
-
-            facts_missed = len(missing_facts) != 0
-
+    response = await llm_client.generate_response(
+        prompt_library.extract_edges.edge(context),
+        response_model=ExtractedEdges,
+        max_tokens=extract_edges_max_tokens,
+        group_id=group_id,
+        prompt_name='extract_edges.edge',
+    )
+    edges_data = ExtractedEdges(**response).edges
+    llm_call_count = 1
     end = time()
     logger.debug(f'Extracted new edges: {edges_data} in {(end - start) * 1000} ms')
     perf_logger.info(f'[PERF]     └─ extract_edges TOTAL: {(end - start)*1000:.0f}ms, edges={len(edges_data)}, llm_calls={llm_call_count}')
@@ -239,8 +162,7 @@ async def extract_edges(
         valid_at_datetime = None
         invalid_at_datetime = None
 
-        # Filter out empty edges
-        if not edge_data.fact.strip():
+        if not edge_data.relation_type.strip():
             continue
 
         source_node_idx = edge_data.source_entity_id
@@ -280,7 +202,6 @@ async def extract_edges(
             target_node_uuid=target_node_uuid,
             name=edge_data.relation_type,
             group_id=group_id,
-            fact=edge_data.fact,
             episodes=[episode.uuid],
             created_at=utc_now(),
             valid_at=valid_at_datetime,
@@ -309,13 +230,12 @@ async def resolve_extracted_edges(
 
     # EasyOps customization: Deduplicate by (source, target, edge_type) instead of (source, target, fact)
     # This is deterministic - same relationship type between same entities should be one edge
-    # Facts from duplicate edges will be merged later by LLM
-    seen: dict[tuple[str, str, str], EntityEdge] = {}
+    seen: dict[tuple[str, str, str, str], EntityEdge] = {}
     deduplicated_edges: list[EntityEdge] = []
-    facts_to_merge: dict[str, list[str]] = {}  # edge_uuid -> list of facts to merge
 
     for edge in extracted_edges:
         key = (
+            edge.group_id,
             edge.source_node_uuid,
             edge.target_node_uuid,
             edge.name,  # Use edge type instead of fact
@@ -323,11 +243,8 @@ async def resolve_extracted_edges(
         if key not in seen:
             seen[key] = edge
             deduplicated_edges.append(edge)
-            facts_to_merge[edge.uuid] = [edge.fact]
         else:
-            # Collect facts to merge for this duplicate edge
             canonical_edge = seen[key]
-            facts_to_merge[canonical_edge.uuid].append(edge.fact)
             # Merge episode references
             for ep_uuid in edge.episodes:
                 if ep_uuid not in canonical_edge.episodes:
@@ -353,15 +270,6 @@ async def resolve_extracted_edges(
     )
     perf_logger.info(f'[PERF]     └─ get_between_nodes (DB): {(time() - step_start)*1000:.0f}ms')
 
-    # Pre-batch embeddings for all edge facts to avoid per-search embedding calls
-    step_start = time()
-    edge_facts = [edge.fact.replace('\n', ' ') for edge in extracted_edges]
-    if edge_facts:
-        fact_query_embeddings = await embedder.create_batch(edge_facts)
-    else:
-        fact_query_embeddings = []
-    perf_logger.info(f'[PERF]     └─ batch_search_embeddings: {(time() - step_start)*1000:.0f}ms, count={len(edge_facts)}')
-
     step_start = time()
     # EasyOps customization: Build related_edges_lists directly from valid_edges_list by edge type
     # instead of using embedding search. This ensures edges with same (source, target, edge_type)
@@ -371,7 +279,8 @@ async def resolve_extracted_edges(
         # Filter valid_edges by same edge type
         related = [
             edge for edge in valid_edges
-            if edge.name == extracted_edge.name
+            if edge.name == extracted_edge.name and edge.group_id == extracted_edge.group_id
+            and edge.invalid_at is None and edge.expired_at is None
         ]
         related_edges_lists.append(related)
         if related:
@@ -381,29 +290,7 @@ async def resolve_extracted_edges(
             )
     perf_logger.info(f'[PERF]     └─ filter_related_edges_by_type: {(time() - step_start)*1000:.0f}ms')
 
-    step_start = time()
-    # EasyOps customization: Filter by same edge type to improve deduplication accuracy
-    edge_invalidation_candidate_results: list[SearchResults] = await semaphore_gather(
-        *[
-            search(
-                clients,
-                extracted_edge.fact,
-                group_ids=[extracted_edge.group_id],
-                config=EDGE_HYBRID_SEARCH_RRF,
-                search_filter=SearchFilters(
-                    edge_types=[extracted_edge.name] if extracted_edge.name else None
-                ),
-                query_vector=fact_query_embeddings[i] if i < len(fact_query_embeddings) else None,
-            )
-            for i, extracted_edge in enumerate(extracted_edges)
-        ]
-    )
-    perf_logger.info(f'[PERF]     └─ search_invalidation_candidates (Hybrid): {(time() - step_start)*1000:.0f}ms')
-
-    edge_invalidation_candidates: list[list[EntityEdge]] = [
-        result.edges for result in edge_invalidation_candidate_results
-    ]
-
+    edge_invalidation_candidates: list[list[EntityEdge]] = [[] for edge in extracted_edges]
     logger.debug(
         f'Related edges lists: {[(e.name, e.uuid) for edges_lst in related_edges_lists for e in edges_lst]}'
     )
@@ -578,7 +465,7 @@ async def resolve_extracted_edge(
     Returns
     -------
     tuple[EntityEdge, list[EntityEdge], list[EntityEdge]]
-        The resolved edge, any duplicates, and edges to invalidate.
+        The resolved edge, edges to invalidate, and any duplicates.
     """
     if len(related_edges) == 0 and len(existing_edges) == 0:
         return extracted_edge, [], []
@@ -586,28 +473,25 @@ async def resolve_extracted_edge(
     # EasyOps customization: Fast path for deterministic edge dedup
     # related_edges is already filtered by same edge type in resolve_extracted_edges(),
     # so any edge in related_edges with same endpoints is a duplicate.
-    # We merge facts by concatenation here (LLM merge happens only in full dedup path).
     for edge in related_edges:
         if (
             edge.source_node_uuid == extracted_edge.source_node_uuid
             and edge.target_node_uuid == extracted_edge.target_node_uuid
+            and edge.group_id == extracted_edge.group_id
+            and edge.name == extracted_edge.name
         ):
             resolved = edge
             if episode is not None and episode.uuid not in resolved.episodes:
                 resolved.episodes.append(episode.uuid)
-            # Merge facts by concatenation (simple, no LLM call)
-            new_fact = extracted_edge.fact.strip()
-            existing_fact = resolved.fact.strip() if resolved.fact else ''
-            if new_fact and existing_fact and new_fact not in existing_fact and existing_fact not in new_fact:
-                resolved.fact = f'{existing_fact} {new_fact}'
-                resolved.fact_embedding = None  # Clear for recalculation
-                logger.info(
-                    f'[edge_dedup] Merged fact into existing edge {resolved.uuid[:8]}... '
-                    f'(type: {resolved.name})'
-                )
+            for reference in extracted_edge.episodes:
+                if reference not in resolved.episodes:
+                    resolved.episodes.append(reference)
             # Return the candidate edge as duplicate so bulk dedup can map extracted_edge to it
             # This tells the caller: extracted_edge is a duplicate of `edge` (from related_edges)
-            return resolved, [edge], []
+            return resolved, [], [edge]
+
+    if not extracted_edge.fact:
+        return extracted_edge, [], []
 
     start = time()
 

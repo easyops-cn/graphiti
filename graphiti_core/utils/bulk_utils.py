@@ -30,6 +30,7 @@ from graphiti_core.driver.driver import (
 )
 from graphiti_core.edges import Edge, EntityEdge, EpisodicEdge, create_entity_edge_embeddings
 from graphiti_core.edges import compact_edge_properties, compact_edges_enabled
+from graphiti_core.edge_storage import RESERVED
 from graphiti_core.embedder import EmbedderClient
 from graphiti_core.graphiti_types import GraphitiClients
 from graphiti_core.helpers import normalize_l2, semaphore_gather
@@ -1100,7 +1101,7 @@ async def add_nodes_and_edges_bulk_tx(
 
     edges = []
     for edge in entity_edges:
-        if edge.fact_embedding is None:
+        if driver.provider != GraphProvider.FALKORDB and edge.fact_embedding is None:
             await edge.generate_embedding(embedder)
 
         # Sanitize string fields for FalkorDB
@@ -1108,14 +1109,14 @@ async def add_nodes_and_edges_bulk_tx(
         edge_fact = edge.fact
         if driver.provider == GraphProvider.FALKORDB:
             edge_name = _sanitize_string_for_falkordb(edge_name) if edge_name else edge_name
-            edge_fact = _sanitize_string_for_falkordb(edge_fact) if edge_fact else edge_fact
+            if RESERVED.intersection(edge.attributes or {}):
+                raise ValueError('Reserved compact relationship metadata')
 
         edge_data: dict[str, Any] = {
             'uuid': edge.uuid,
             'source_node_uuid': edge.source_node_uuid,
             'target_node_uuid': edge.target_node_uuid,
             'name': edge_name,
-            'fact': edge_fact,
             'group_id': edge.group_id,
             'episodes': edge.episodes,
             'created_at': edge.created_at,
@@ -1123,7 +1124,9 @@ async def add_nodes_and_edges_bulk_tx(
             'valid_at': edge.valid_at,
             'invalid_at': edge.invalid_at,
         }
-        if graph_vector_sink is None:
+        if driver.provider != GraphProvider.FALKORDB:
+            edge_data['fact'] = edge_fact
+        if driver.provider != GraphProvider.FALKORDB and graph_vector_sink is None:
             edge_data['fact_embedding'] = edge.fact_embedding
         trusted_edge_data = edge_data.copy() if maintain_edge_revisions else None
 
@@ -1260,7 +1263,8 @@ async def add_nodes_and_edges_bulk_tx(
         # EasyOps: 写库成功后把带向量的对象交给外置向量库
         if graph_vector_sink is not None:
             await graph_vector_sink.upsert_entity_vectors(entity_nodes)
-            await graph_vector_sink.upsert_edge_vectors(entity_edges)
+            if driver.provider != GraphProvider.FALKORDB:
+                await graph_vector_sink.upsert_edge_vectors(entity_edges)
         if maintain_edge_revisions:
             return {'entities': receipts, 'edges': edge_receipts}
         if maintain_entity_revisions:

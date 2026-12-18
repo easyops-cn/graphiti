@@ -20,7 +20,7 @@ from time import time
 from typing import Any
 
 from graphiti_core.cross_encoder.client import CrossEncoderClient
-from graphiti_core.driver.driver import GraphDriver
+from graphiti_core.driver.driver import GraphDriver, GraphProvider
 from graphiti_core.edges import EntityEdge
 from graphiti_core.embedder.client import EMBEDDING_DIM
 from graphiti_core.errors import SearchRerankerError
@@ -374,7 +374,13 @@ async def edge_search(
 
     reranked_uuids: list[str] = []
     edge_scores: list[float] = []
-    if config.reranker == EdgeReranker.rrf or config.reranker == EdgeReranker.episode_mentions:
+    if config.reranker in (EdgeReranker.rrf, EdgeReranker.episode_mentions) or (
+        config.reranker == EdgeReranker.mmr
+        and (
+            driver.provider == GraphProvider.FALKORDB
+            or not all(edge.fact_embedding for edge in edge_uuid_map.values())
+        )
+    ):
         search_result_uuids = [[edge.uuid for edge in result] for result in search_results]
 
         reranked_uuids, edge_scores = rrf(search_result_uuids, min_score=reranker_min_score)
@@ -389,12 +395,13 @@ async def edge_search(
             reranker_min_score,
         )
     elif config.reranker == EdgeReranker.cross_encoder:
-        fact_to_uuid_map = {edge.fact: edge.uuid for edge in list(edge_uuid_map.values())[:limit]}
-        reranked_facts = await cross_encoder.rank(query, list(fact_to_uuid_map.keys()))
-        reranked_uuids = [
-            fact_to_uuid_map[fact] for fact, score in reranked_facts if score >= reranker_min_score
-        ]
-        edge_scores = [score for _, score in reranked_facts if score >= reranker_min_score]
+        by_name: dict[str, list[str]] = {}
+        for edge in list(edge_uuid_map.values())[:limit]:
+            by_name.setdefault(edge.name, []).append(edge.uuid)
+        for name, score in await cross_encoder.rank(query, list(by_name)):
+            if score >= reranker_min_score:
+                reranked_uuids.extend(by_name[name])
+                edge_scores.extend([score] * len(by_name[name]))
     elif config.reranker == EdgeReranker.node_distance:
         if center_node_uuid is None:
             raise SearchRerankerError('No center node provided for Node Distance reranker')

@@ -1465,7 +1465,7 @@ class Graphiti:
             await source_node.generate_name_embedding(self.embedder)
         if target_node.name_embedding is None:
             await target_node.generate_name_embedding(self.embedder)
-        if edge.fact_embedding is None:
+        if self.driver.provider != GraphProvider.FALKORDB and edge.fact_embedding is None:
             await edge.generate_embedding(self.embedder)
 
         # Triplet API 场景：实体名由调用方显式指定，语义明确。
@@ -1486,25 +1486,12 @@ class Graphiti:
         )
         valid_edges = [candidate for candidate in valid_edges if candidate.name == requested_edge_name]
 
-        related_edges = (
-            await search(
-                self.clients,
-                updated_edge.fact,
-                group_ids=[updated_edge.group_id],
-                config=EDGE_HYBRID_SEARCH_RRF,
-                search_filter=SearchFilters(edge_uuids=[edge.uuid for edge in valid_edges]),
-            )
-        ).edges
-        existing_edges = (
-            await search(
-                self.clients,
-                updated_edge.fact,
-                group_ids=[updated_edge.group_id],
-                config=EDGE_HYBRID_SEARCH_RRF,
-                search_filter=SearchFilters(),
-            )
-        ).edges
-
+        related_edges = [
+            candidate for candidate in valid_edges
+            if candidate.group_id == updated_edge.group_id
+            and candidate.expired_at is None and candidate.invalid_at is None
+        ]
+        existing_edges: list[EntityEdge] = []
         resolved_edge, invalidated_edges, _ = await resolve_extracted_edge(
             self.llm_client,
             updated_edge,
@@ -1527,7 +1514,8 @@ class Graphiti:
 
         edges: list[EntityEdge] = [resolved_edge] + invalidated_edges
 
-        await create_entity_edge_embeddings(self.embedder, edges)
+        if self.driver.provider != GraphProvider.FALKORDB:
+            await create_entity_edge_embeddings(self.embedder, edges)
         await create_entity_node_embeddings(self.embedder, nodes)
 
         await add_nodes_and_edges_bulk(

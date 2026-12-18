@@ -1,5 +1,47 @@
 # EasyOps Graphiti customizations
 
+## FalkorDB 6.4 fulltext index syntax (2026-12-18)
+
+### Background
+
+FalkorDB 6.4 limits `db.idx.fulltext.createNodeIndex` to one configuration
+argument. The previous Graphiti queries passed the label configuration followed
+by multiple property arguments, so index initialization stopped at the first
+node index and left the remaining fulltext indexes unavailable.
+
+### Change
+
+FalkorDB node fulltext indexes now use `CREATE FULLTEXT INDEX ... ON (...)`,
+matching the relationship index syntax already used by this fork. Episodic,
+Entity and Community indexes keep their existing indexed fields and stopword
+configuration. The standalone document vector-store initializer uses the same
+Cypher DDL form.
+
+### Upgrade notes
+
+Rebuild indexes once after upgrading Graphiti. Do not mix the legacy procedure
+calls with the Cypher syntax in the same startup batch. The Cypher form was
+verified against FalkorDB 6.4 and is also the preferred form for later versions.
+
+## Structured relationships (2026-12-18)
+
+FalkorDB previously duplicated endpoint names in relationship text. Single, bulk,
+temporal and action writes now omit the text and its derived vector. Search uses
+relationship names and physical endpoints. Episode content remains independent.
+Extraction returns structured endpoints, type and dates without a paraphrase.
+The repeat-write path matches tenant, ordered endpoints and type, merges episode
+references, and returns duplicates separately from invalidated edges. Recheck
+these tuple positions and the extraction schema when upgrading Graphiti.
+
+### Configuration and upgrade notes
+
+Text removal is unconditional. Deploy readers before optional compression. Keep
+the first mask unchanged; v2 metadata must fail closed when dependencies are absent.
+Do not enable tenant, time or key omission without consumer and benchmark checks.
+Existing indexes require separate offline verification; never drop them on startup.
+FalkorDB does not generate a relationship embedding during `add_triplet`; the
+relationship description and its vector are not persisted on this backend.
+
 ## Compact RELATES_TO properties (2026-12-18)
 
 For ordinary saves, bind the original merged locator values before encoding. Conflicting endpoint aliases retain the legacy locator and remain uncompressed.
@@ -181,6 +223,7 @@ Keep the `:Entity` label and the `:RELATES_TO` type in both the single-item and 
 
 | Area | Change | Scope |
 |---|---|---|
+| Structured edges | Stop persisting relationship descriptions and derived vectors | FalkorDB |
 | Compact edge storage | Omit recoverable endpoints and empty sources on opt-in | FalkorDB RELATES_TO |
 | Typed revision receipts | Match the written type and UUID on readback | FalkorDB typed bulk writes |
 | FalkorDB business-code prefix fulltext | Add prefix matching for mixed alphanumeric business codes so BM25 returns SKC/SKU/BOM candidates | FalkorDB fulltext query builder only |

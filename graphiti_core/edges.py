@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 from typing_extensions import LiteralString
 
 from graphiti_core.driver.driver import GraphDriver, GraphProvider
+from graphiti_core.edge_storage import RESERVED, decode_storage
 from graphiti_core.embedder import EmbedderClient
 from graphiti_core.errors import EdgeNotFoundError, GroupsEdgesNotFoundError
 from graphiti_core.helpers import parse_db_date
@@ -56,7 +57,7 @@ EDGE_FIELDS = ('source_uuid', 'target_uuid', 'source_node_uuid', 'target_node_uu
 
 
 def restore_edge_properties(data: dict[str, Any], source: str, target: str) -> dict[str, Any]:
-    properties = data.copy()
+    properties = decode_storage(data, 'RELATES_TO', {'uuid': source}, {'uuid': target})
     if EDGE_MASK not in properties:
         return properties
     mask = properties.pop(EDGE_MASK)
@@ -306,7 +307,7 @@ class EpisodicEdge(Edge):
 
 class EntityEdge(Edge):
     name: str = Field(description='name of the edge, relation name')
-    fact: str = Field(description='fact representing the edge and nodes that it connects')
+    fact: str | None = Field(default=None, exclude=True)
     fact_embedding: list[float] | None = Field(default=None, description='embedding of the fact')
     episodes: list[str] = Field(
         default=[],
@@ -328,6 +329,8 @@ class EntityEdge(Edge):
     async def generate_embedding(self, embedder: EmbedderClient):
         start = time()
 
+        if not self.fact:
+            return None
         text = self.fact.replace('\n', ' ')
         self.fact_embedding = await embedder.create(input_data=[text])
 
@@ -375,8 +378,6 @@ class EntityEdge(Edge):
             'uuid': self.uuid,
             'name': self.name,
             'group_id': self.group_id,
-            'fact': self.fact,
-            'fact_embedding': self.fact_embedding,
             'episodes': self.episodes,
             'created_at': self.created_at,
             'expired_at': self.expired_at,
@@ -386,6 +387,8 @@ class EntityEdge(Edge):
 
     def _revision_edge_data(self) -> dict[str, Any]:
         attributes = self.attributes or {}
+        if RESERVED.intersection(attributes):
+            raise ValueError('Reserved compact relationship metadata')
         identities = {
             'uuid': self.uuid,
             'group_id': self.group_id,
@@ -449,7 +452,9 @@ class EntityEdge(Edge):
 
         # EasyOps: 向量外置模式（driver.external_vector_mode）下不把 fact_embedding
         # 写入图属性，向量由上层写外置向量库。
-        include_vectors = not getattr(driver, 'external_vector_mode', False)
+        include_vectors = driver.provider != GraphProvider.FALKORDB and not getattr(driver, 'external_vector_mode', False)
+        if driver.provider != GraphProvider.FALKORDB:
+            edge_data.update(fact=self.fact, fact_embedding=self.fact_embedding)
         if not include_vectors:
             edge_data.pop('fact_embedding', None)
 
@@ -464,7 +469,7 @@ class EntityEdge(Edge):
                 edge_data.update(self.attributes or {})
             compact = driver.provider == GraphProvider.FALKORDB and compact_edges_enabled()
             endpoints = {}
-            if driver.provider == GraphProvider.FALKORDB and EDGE_MASK in edge_data:
+            if driver.provider == GraphProvider.FALKORDB and RESERVED.intersection(edge_data):
                 raise ValueError('Reserved compact relationship metadata')
             if driver.provider == GraphProvider.FALKORDB and maintain_revision:
                 endpoints['compact_data'] = compact_edge_properties(
@@ -619,7 +624,6 @@ class EntityEdge(Edge):
                 e.group_id AS group_id,
                 e.created_at AS created_at,
                 e.name AS name,
-                e.fact AS fact,
                 e.episodes AS episodes,
                 e.expired_at AS expired_at,
                 e.valid_at AS valid_at,
@@ -669,6 +673,7 @@ class EntityEdge(Edge):
             dict(record.get('attributes') or {}), record.get('source_id'), record.get('target_id')
         )
         attributes.pop('fact_embedding', None)
+        attributes.pop('fact', None)
         return attributes
 
     @classmethod
@@ -931,8 +936,8 @@ def get_entity_edge_from_record(record: Any, provider: GraphProvider) -> EntityE
         uuid=record['uuid'],
         source_node_uuid=record['source_node_uuid'],
         target_node_uuid=record['target_node_uuid'],
-        fact=record['fact'],
-        fact_embedding=record.get('fact_embedding'),
+        fact=None if provider == GraphProvider.FALKORDB else record.get('fact'),
+        fact_embedding=None if provider == GraphProvider.FALKORDB else record.get('fact_embedding'),
         name=record['name'],
         group_id=record['group_id'],
         episodes=episodes,

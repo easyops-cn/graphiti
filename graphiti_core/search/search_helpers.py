@@ -28,7 +28,6 @@ def search_results_to_context_string(search_results: SearchResults) -> str:
     """Reformats a set of SearchResults into a single string to pass directly to an LLM as context"""
     fact_json = [
         {
-            'fact': edge.fact,
             'valid_at': str(edge.valid_at),
             'invalid_at': str(edge.invalid_at or 'Present'),
         }

@@ -41,6 +41,7 @@ else:
         ) from None
 
 from graphiti_core.driver.driver import GraphDriver, GraphDriverSession, GraphProvider
+from graphiti_core.edge_storage import RESERVED
 from graphiti_core.graph_queries import (
     embeddings_enabled,
     get_fulltext_indices,
@@ -414,6 +415,7 @@ class FalkorDriver(GraphDriver):
                 'uuid', 'group_id', 'name', '_revision', '_action_execution_id', '_updated_at',
                 'source_uuid', 'target_uuid', 'valid_at', 'invalid_at', 'expired_at',
                 'created_at', 'updated_at', 'fact', 'fact_embedding', 'episodes',
+                '_logos_edge_mask', '_logos_storage_v2', '_logos_key_parts_v2',
                 'source_node_uuid', 'target_node_uuid',
                 '_previous_edge_uuid',
             ],
@@ -421,6 +423,8 @@ class FalkorDriver(GraphDriver):
         property_keys: dict[int, str] = {}
         for index, edit in enumerate(edits):
             if edit['operation'] != 'delete':
+                if edit['kind'] == 'edge' and RESERVED.intersection(edit.get('properties') or {}):
+                    raise ValueError('Graph-write edge contains reserved properties')
                 property_keys[index] = f'props_{index}'
                 params[property_keys[index]] = cls._graph_write_properties(
                     edit.get('properties') or {}, f'edit {edit["uuid"]}'
@@ -789,7 +793,6 @@ class FalkorDriver(GraphDriver):
                 f'CREATE (create_source_{index})-[created_edge_{index}:RELATES_TO]->(create_target_{index}) '
                 f'SET created_edge_{index} = ${prop_key}, created_edge_{index}.uuid = {json.dumps(edit["uuid"])}, '
                 f'created_edge_{index}.name = {json.dumps(edit["type_name"])}, created_edge_{index}.group_id = $group_id, '
-                f'created_edge_{index}.fact = coalesce(created_edge_{index}.fact, {json.dumps(edit["type_name"])}), '
                 f'created_edge_{index}.episodes = [], created_edge_{index}.created_at = $now, '
                 f'created_edge_{index}.valid_at = $now, created_edge_{index}._revision = {new_revision}, '
                 f'{lineage}'
