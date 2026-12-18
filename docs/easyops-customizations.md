@@ -1,5 +1,17 @@
 # EasyOps Graphiti customizations
 
+## Compact RELATES_TO properties (2026-12-18)
+
+For ordinary saves, bind the original merged locator values before encoding. Conflicting endpoint aliases retain the legacy locator and remain uncompressed.
+
+`_logos_edge_mask` bits 0–4 preserve the presence of source_uuid, target_uuid, source_node_uuid, target_node_uuid and empty episodes. Decode before filtering even with writes disabled. Check reserved-name collisions before rollout. Never downgrade past compatible readers until all compact writes have been restored.
+
+Endpoint identifiers and empty source lists were stored on each relationship. FalkorDB readers now normalize absent sources to an empty list. Enable `FALKORDB_COMPACT_EDGES=1` only after every reader is compatible. Keep lookup parameters separate from stored attributes, preserve nonempty provenance and never infer direction from the traversal origin. Other graph providers retain their formats.
+
+### Upgrade notes
+
+Preserve endpoint checks and revision comparisons across upgrades. Disable compact writes before rollback; do not downgrade past the compatible reader until both migrated and newly created edges have been restored and verified. Existing data is not migrated at startup.
+
 ## Typed relation revision receipts (2026-12-17)
 
 ### Background
@@ -169,6 +181,7 @@ Keep the `:Entity` label and the `:RELATES_TO` type in both the single-item and 
 
 | Area | Change | Scope |
 |---|---|---|
+| Compact edge storage | Omit recoverable endpoints and empty sources on opt-in | FalkorDB RELATES_TO |
 | Typed revision receipts | Match the written type and UUID on readback | FalkorDB typed bulk writes |
 | FalkorDB business-code prefix fulltext | Add prefix matching for mixed alphanumeric business codes so BM25 returns SKC/SKU/BOM candidates | FalkorDB fulltext query builder only |
 | Falkor vector parameter encoding | Encode 1024-dimensional vectors with one compact string instead of recursive per-float serialization | FalkorDB fast entity saves and connector relation writes |

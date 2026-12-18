@@ -29,6 +29,7 @@ from graphiti_core.driver.driver import (
     GraphProvider,
 )
 from graphiti_core.edges import Edge, EntityEdge, EpisodicEdge, create_entity_edge_embeddings
+from graphiti_core.edges import compact_edge_properties, compact_edges_enabled
 from graphiti_core.embedder import EmbedderClient
 from graphiti_core.graphiti_types import GraphitiClients
 from graphiti_core.helpers import normalize_l2, semaphore_gather
@@ -1217,13 +1218,21 @@ async def add_nodes_and_edges_bulk_tx(
 
         edge_receipts = []
         for edge_type, typed_edges in edges_by_type.items():
+            physical = driver.provider == GraphProvider.FALKORDB and edge_type == 'RELATES_TO'
+            compact = physical and compact_edges_enabled()
             query = get_entity_edge_save_bulk_query_by_type(
                 driver.provider, edge_type, maintain_revision=maintain_edge_revisions,
+                compact=compact,
             )
             logger.info(f'[bulk_save] Saving {len(typed_edges)} edges of type {edge_type}')
             if maintain_edge_revisions:
                 for edge in typed_edges:
-                    result = await tx.run_with_result(query, edge=edge)
+                    params = {'edge': edge}
+                    if physical:
+                        params['compact_data'] = compact_edge_properties(
+                            edge, edge['source_node_uuid'], edge['target_node_uuid'], enabled=True
+                        )
+                    result = await tx.run_with_result(query, **params)
                     records = result[0] if isinstance(result, tuple) and result else None
                     record = records[0] if isinstance(records, list) and len(records) == 1 else None
                     if (
@@ -1241,6 +1250,12 @@ async def add_nodes_and_edges_bulk_tx(
                         raise ValueError(f'Bulk relation revision save rejected for {edge["uuid"]}')
                     edge_receipts.append(record)
             else:
+                if compact:
+                    typed_edges = [
+                        dict(edge, stored=compact_edge_properties(
+                            edge, edge['source_node_uuid'], edge['target_node_uuid']
+                        )) for edge in typed_edges
+                    ]
                 await tx.run(query, entity_edges=typed_edges)
         # EasyOps: 写库成功后把带向量的对象交给外置向量库
         if graph_vector_sink is not None:

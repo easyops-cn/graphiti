@@ -16,6 +16,7 @@ limitations under the License.
 
 import json
 import logging
+import os
 from abc import ABC, abstractmethod
 from datetime import datetime
 from time import time
@@ -44,6 +45,58 @@ from graphiti_core.models.edges.edge_db_queries import (
 from graphiti_core.nodes import Node
 
 logger = logging.getLogger(__name__)
+
+
+def compact_edges_enabled() -> bool:
+    return os.getenv('FALKORDB_COMPACT_EDGES') == '1'
+
+
+EDGE_MASK = '_logos_edge_mask'
+EDGE_FIELDS = ('source_uuid', 'target_uuid', 'source_node_uuid', 'target_node_uuid', 'episodes')
+
+
+def restore_edge_properties(data: dict[str, Any], source: str, target: str) -> dict[str, Any]:
+    properties = data.copy()
+    if EDGE_MASK not in properties:
+        return properties
+    mask = properties.pop(EDGE_MASK)
+    if type(mask) is not int or not 1 <= mask <= 31 or not source or not target:
+        raise ValueError('Invalid compact relationship metadata')
+    for bit, (key, value) in enumerate(zip(EDGE_FIELDS, (source, target, source, target, []))):
+        if mask & (1 << bit):
+            if key in properties:
+                raise ValueError('Conflicting compact relationship metadata')
+            properties[key] = value
+    return properties
+
+
+def compact_edge_properties(
+    data: dict[str, Any], source: str, target: str, *, enabled: bool | None = None
+) -> dict[str, Any]:
+    properties = data.copy()
+    if EDGE_MASK in data:
+        raise ValueError('Reserved compact relationship metadata')
+    if enabled is None:
+        enabled = compact_edges_enabled()
+    if not enabled or not source or not target:
+        return properties
+    endpoints = {
+        'source_uuid': source, 'source_node_uuid': source,
+        'target_uuid': target, 'target_node_uuid': target,
+    }
+    if any(key in data and data[key] != value for key, value in endpoints.items()):
+        return properties
+    episodes = data.get('episodes', [])
+    if not isinstance(episodes, list) or not all(isinstance(item, str) for item in episodes):
+        return properties
+    mask = 0
+    for bit, key in enumerate(EDGE_FIELDS):
+        if key in properties and (key != 'episodes' or not episodes):
+            mask |= 1 << bit
+            del properties[key]
+    if mask:
+        properties[EDGE_MASK] = mask
+    return properties
 
 
 class Edge(BaseModel, ABC):
@@ -409,13 +462,27 @@ class EntityEdge(Edge):
         else:
             if not maintain_revision:
                 edge_data.update(self.attributes or {})
+            compact = driver.provider == GraphProvider.FALKORDB and compact_edges_enabled()
+            endpoints = {}
+            if driver.provider == GraphProvider.FALKORDB and EDGE_MASK in edge_data:
+                raise ValueError('Reserved compact relationship metadata')
+            if driver.provider == GraphProvider.FALKORDB and maintain_revision:
+                endpoints['compact_data'] = compact_edge_properties(
+                    edge_data, self.source_node_uuid, self.target_node_uuid, enabled=True
+                )
+                endpoints['legacy_data'] = edge_data
+            if compact:
+                endpoints.update(source_uuid=edge_data['source_uuid'], target_uuid=edge_data['target_uuid'])
+                edge_data = compact_edge_properties(edge_data, self.source_node_uuid, self.target_node_uuid)
             result = await driver.execute_query(
                 get_entity_edge_save_query(
                     driver.provider,
                     maintain_revision=maintain_revision,
                     include_vectors=include_vectors,
+                    compact=compact,
                 ),
                 edge_data=edge_data,
+                **endpoints,
             )
 
         if maintain_revision:
@@ -447,7 +514,12 @@ class EntityEdge(Edge):
         ):
             raise ValueError('Temporal edge replacement identity or timestamps conflict')
         result = await driver.execute_query(
-            get_entity_edge_temporal_replace_query(driver.provider),
+            get_entity_edge_temporal_replace_query(driver.provider).replace(
+                'SET new = $edge_data', 'SET new = $stored_properties'
+            ),
+            stored_properties=compact_edge_properties(
+                edge_data, replacement.source_node_uuid, replacement.target_node_uuid
+            ),
             old_data={
                 'uuid': self.uuid,
                 'group_id': self.group_id,
@@ -491,7 +563,12 @@ class EntityEdge(Edge):
         ):
             raise ValueError('Temporal edge replacement identity or timestamps conflict')
         result = await driver.execute_query(
-            get_entity_edge_temporal_replace_from_snapshot_query(driver.provider),
+            get_entity_edge_temporal_replace_from_snapshot_query(driver.provider).replace(
+                'SET new = $edge_data', 'SET new = $stored_properties'
+            ),
+            stored_properties=compact_edge_properties(
+                edge_data, replacement.source_node_uuid, replacement.target_node_uuid
+            ),
             old_data={
                 'uuid': self.uuid,
                 'group_id': self.group_id,
@@ -588,7 +665,9 @@ class EntityEdge(Edge):
         if not records:
             return None
         record = records[0]
-        attributes = dict(record.get('attributes') or {})
+        attributes = restore_edge_properties(
+            dict(record.get('attributes') or {}), record.get('source_id'), record.get('target_id')
+        )
         attributes.pop('fact_embedding', None)
         return attributes
 
@@ -824,11 +903,17 @@ def get_episodic_edge_from_record(record: Any) -> EpisodicEdge:
 
 
 def get_entity_edge_from_record(record: Any, provider: GraphProvider) -> EntityEdge:
-    episodes = record['episodes']
+    episodes = record.get('episodes') if provider == GraphProvider.FALKORDB else record['episodes']
+    if provider == GraphProvider.FALKORDB and episodes is None:
+        episodes = []
     if provider == GraphProvider.KUZU:
         attributes = json.loads(record['attributes']) if record['attributes'] else {}
     else:
         attributes = record['attributes']
+        if provider == GraphProvider.FALKORDB:
+            attributes = restore_edge_properties(
+                attributes, record['source_node_uuid'], record['target_node_uuid']
+            )
         attributes.pop('uuid', None)
         attributes.pop('source_node_uuid', None)
         attributes.pop('target_node_uuid', None)

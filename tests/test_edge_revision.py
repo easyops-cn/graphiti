@@ -29,6 +29,16 @@ def make_driver(records):
     )
 
 
+@pytest.mark.asyncio
+async def test_compact_conflicting_alias_keeps_legacy_locator(monkeypatch):
+    monkeypatch.setenv('FALKORDB_COMPACT_EDGES', '1')
+    driver = make_driver([])
+    await make_edge(attributes={'source_uuid': 'legacy-source'}).save(driver)
+    params = driver.execute_query.call_args.kwargs
+    assert params['source_uuid'] == params['edge_data']['source_uuid'] == 'legacy-source'
+    assert '_logos_edge_mask' not in params['edge_data']
+
+
 def test_opt_in_save_query_gates_all_uuid_and_endpoint_matches_before_write():
     query = get_entity_edge_save_query(GraphProvider.FALKORDB, maintain_revision=True)
 
@@ -74,7 +84,8 @@ def test_opt_in_save_compares_full_map_and_returns_live_receipt():
     query = get_entity_edge_save_query(GraphProvider.FALKORDB, maintain_revision=True)
 
     assert "key <> '_revision'" in query
-    assert 'keys(existing)' in query and 'keys($edge_data)' in query
+    assert 'keys(existing)' in query and 'keys(compared)' in query
+    assert 'THEN $legacy_data ELSE $compact_data' in query
     assert 'vecf32($edge_data.fact_embedding)' in query
     assert 'CASE WHEN match_count = 1 AND changed THEN [1] ELSE [] END' in query
     assert 'saved_matches[0]._revision AS revision, changed AS changed' in query

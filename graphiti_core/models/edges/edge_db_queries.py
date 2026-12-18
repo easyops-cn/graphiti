@@ -96,15 +96,16 @@ _EDGE_REVISION_SAVE_TEMPLATE = ("""
                   targets[0].group_id = $edge_data.group_id AND
                   (match_count = 0 OR
                    (existing_source = source AND existing_target = targets[0]))
-            WITH match_count, existing, prior_revision, source, targets[0] AS target
+            WITH match_count, existing, prior_revision, source, targets[0] AS target,
+                 CASE WHEN existing._logos_edge_mask IS NULL THEN $legacy_data ELSE $compact_data END AS compared
             WITH match_count, existing, prior_revision, source, target,
                  CASE WHEN match_count = 0 THEN true ELSE NOT (
                      all(key IN [key IN keys(existing) WHERE key <> '_revision' AND
                          key <> 'fact_embedding']
-                         WHERE key IN keys($edge_data) AND $edge_data[key] IS NOT NULL AND
-                               existing[key] = $edge_data[key]) AND
-                     all(key IN [key IN keys($edge_data) WHERE key <> 'fact_embedding' AND
-                         $edge_data[key] IS NOT NULL]
+                         WHERE key IN keys(compared) AND compared[key] IS NOT NULL AND
+                               existing[key] = compared[key]) AND
+                     all(key IN [key IN keys(compared) WHERE key <> 'fact_embedding' AND
+                         compared[key] IS NOT NULL]
                          WHERE key IN keys(existing))__VECTOR_CHANGED__
                  ) END AS changed
             FOREACH (write_marker IN CASE WHEN match_count = 0 THEN [1] ELSE [] END |
@@ -130,7 +131,16 @@ def get_entity_edge_save_query(
     *,
     maintain_revision: bool = False,
     include_vectors: bool = True,
+    compact: bool = False,
 ) -> str:
+    if compact and provider == GraphProvider.FALKORDB:
+        query = get_entity_edge_save_query(
+            provider, maintain_revision=maintain_revision, include_vectors=include_vectors
+        )
+        query = query.replace('$edge_data.source_uuid', '$source_uuid').replace(
+            '$edge_data.target_uuid', '$target_uuid'
+        )
+        return query
     if maintain_revision:
         if provider != GraphProvider.FALKORDB:
             raise NotImplementedError('Edge revision maintenance requires FalkorDB')
@@ -153,12 +163,6 @@ def get_entity_edge_save_query(
             ', existing.fact_embedding = vecf32($edge_data.fact_embedding)'
             if include_vectors
             else ''
-        )
-        return (
-            _EDGE_REVISION_SAVE_TEMPLATE
-            .replace('__VECTOR_CHANGED__', vector_changed_clause)
-            .replace('__CREATED_VECTOR_SET__', created_vector_set)
-            .replace('__EXISTING_VECTOR_SET__', existing_vector_set)
         )
         return (
             _EDGE_REVISION_SAVE_TEMPLATE
@@ -247,7 +251,8 @@ def get_entity_edge_current_attributes_by_uuid_query(provider: GraphProvider) ->
     return """
         MATCH ()-[e:RELATES_TO]->()
         WHERE e.uuid = $uuid
-        RETURN properties(e) AS attributes, e._revision AS revision
+        RETURN properties(e) AS attributes, e._revision AS revision,
+               startNode(e).uuid AS source_id, endNode(e).uuid AS target_id
         LIMIT 1
     """
 
@@ -400,7 +405,7 @@ def get_entity_edge_save_bulk_query(provider: GraphProvider, has_aoss: bool = Fa
 
 
 def get_entity_edge_save_bulk_query_by_type(
-    provider: GraphProvider, edge_type: str, *, maintain_revision: bool = False
+    provider: GraphProvider, edge_type: str, *, maintain_revision: bool = False, compact: bool = False
 ) -> str:
     """Generate edge save query for a specific edge type.
 
@@ -411,9 +416,13 @@ def get_entity_edge_save_bulk_query_by_type(
     This ensures that duplicate edges between the same nodes are merged,
     not created as separate edges.
     """
+    compact = compact and provider == GraphProvider.FALKORDB and edge_type == 'RELATES_TO'
     if maintain_revision:
         if provider != GraphProvider.FALKORDB:
             raise NotImplementedError('Typed relation revision maintenance requires FalkorDB')
+        stored = '$compact_data' if compact else '$edge'
+        compared = ('CASE WHEN existing._logos_edge_mask IS NULL THEN $edge ELSE $compact_data END'
+                    if edge_type == 'RELATES_TO' else '$edge')
         if re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', edge_type) is None:
             raise ValueError(f'Invalid typed relation name: {edge_type}')
         return f"""
@@ -438,7 +447,7 @@ def get_entity_edge_save_bulk_query_by_type(
             WITH uuid_matches, source, target,
                  CASE WHEN size(typed_matches) = 1 THEN typed_matches[0] ELSE NULL END AS existing
             WITH uuid_matches, source, target, existing,
-                 existing.uuid AS prior_uuid, existing._revision AS prior_revision
+                 existing.uuid AS prior_uuid, existing._revision AS prior_revision, {compared} AS compared
             WHERE (size(uuid_matches) = 0 OR
                    (existing IS NOT NULL AND uuid_matches[0] = existing)) AND
                   (existing IS NULL OR
@@ -452,13 +461,13 @@ def get_entity_edge_save_bulk_query_by_type(
                       ELSE NOT (
                           all(property_key IN [key IN keys(existing)
                                WHERE key <> '_revision' AND key <> 'fact_embedding']
-                              WHERE property_key IN keys($edge) AND
-                                    CASE WHEN $edge[property_key] IS NULL THEN false
-                                         ELSE existing[property_key] = $edge[property_key]
+                              WHERE property_key IN keys(compared) AND
+                                    CASE WHEN compared[property_key] IS NULL THEN false
+                                         ELSE existing[property_key] = compared[property_key]
                                     END) AND
-                          all(property_key IN keys($edge)
+                          all(property_key IN keys(compared)
                               WHERE property_key = 'fact_embedding' OR
-                                    $edge[property_key] IS NULL OR
+                                    compared[property_key] IS NULL OR
                                     property_key IN keys(existing)) AND
                           ((existing.fact_embedding IS NULL AND $edge.fact_embedding IS NULL) OR
                            (existing.fact_embedding IS NOT NULL AND
@@ -473,11 +482,11 @@ def get_entity_edge_save_bulk_query_by_type(
                       ELSE prior_revision END AS next_revision
             FOREACH (_ IN CASE WHEN changed AND existing IS NULL THEN [1] ELSE [] END |
                 MERGE (source)-[created:{edge_type}]->(target)
-                SET created = $edge,
+                SET created = {stored},
                     created.fact_embedding = vecf32($edge.fact_embedding),
                     created._revision = next_revision)
             FOREACH (_ IN CASE WHEN changed AND existing IS NOT NULL THEN [1] ELSE [] END |
-                SET existing = $edge,
+                SET existing = {stored},
                     existing.fact_embedding = vecf32($edge.fact_embedding),
                     existing._revision = next_revision)
             WITH source, target, changed, prior_uuid
@@ -502,7 +511,7 @@ def get_entity_edge_save_bulk_query_by_type(
                 MATCH (source:Entity {{uuid: edge.source_node_uuid}})
                 MATCH (target:Entity {{uuid: edge.target_node_uuid}})
                 MERGE (source)-[r:{safe_edge_type}]->(target)
-                SET r = edge
+                SET r = {'edge.stored' if compact else 'edge'}
                 SET r.fact_embedding = vecf32(edge.fact_embedding)
                 WITH r, edge
                 RETURN edge.uuid AS uuid
